@@ -1,9 +1,9 @@
 // Synthetic examples, not hardware captures. Each TaiSEIA SA has its own IDs.
-import {frame,hex} from './protocol.js?v=1.5.3';
-import {FujitsuEngine,FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.5.3';
+import {frame,hex} from './protocol.js?v=1.5.4';
+import {FujitsuEngine,FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.5.4';
 
-import {GreeEngine,greeDemo} from './gree.js?v=1.5.3';
-import {MideaEngine,mideaDemo} from './midea.js?v=1.5.3';
+import {GreeEngine,greeDemo} from './gree.js?v=1.5.4';
+import {MideaEngine,mideaDemo} from './midea.js?v=1.5.4';
 
 export function airTranslationSample(protocol){
   if(!['gree','midea'].includes(protocol))throw Error('未支援的範例');

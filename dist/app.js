@@ -1,16 +1,53 @@
-import {PROFILES} from './catalog.js?v=1.5.3';
-import {getBuzzerStatus} from './buzzer.js?v=1.5.3';
-import {DeviceEngine,frame,parseHex,hex,hexWord,xor,checkFrame,decode,displayValue as taiDisplayValue,validateProfile,validateValue as taiValidateValue,signed} from './protocol.js?v=1.5.3';
-import {SerialTransport} from './serial.js?v=1.5.3';
-import {Capture,PacketWindow} from './capture.js?v=1.5.3';
-import {initTranslator} from './translator-ui.js?v=1.5.3';
-import {S21Engine,S21_PROFILE,S21_COMMANDS,frameS21,checkS21,checksumS21,decodeS21,validateS21Profile,validateS21Value,displayS21Value} from './s21.js?v=1.5.3';
-import {DiscoveryParser,DiscoverySession,SERIAL_PRESETS,SERIAL_GAP_MS,isTaiRequest,isS21Request,isCN105DiscoveryRequest,isX50ADiscoveryRequest} from './discovery.js?v=1.5.3';
-import {CN105Engine,CN105_PROFILE,validateCN105Profile,validateCN105Value,displayCN105Value,connectCN105,queryCN105,sampleSetCN105,decodeCN105,inspectCN105} from './cn105.js?v=1.5.3';
-import {X50AEngine,X50A_PROFILE,validateX50AProfile,validateX50AValue,displayX50AValue,connectX50A,queryX50A,sampleSetX50A,sampleFanX50A,decodeX50A,inspectX50A} from './x50a.js?v=1.5.3';
-import {FujitsuEngine,FUJITSU_PROFILE,FUJITSU_GROUPS,validateFujitsuProfile,validateFujitsuValue,displayFujitsuValue,initFujitsu,readFujitsu,writeFujitsu,decodeFujitsu,inspectFujitsu,isFujitsuRequest} from './fujitsu.js?v=1.5.3';
-import {GreeEngine,GREE_PROFILE,validateGreeProfile,validateGreeValue,displayGreeValue,inspectGree,isGreeRequest,greeQuick,greeDemo} from './gree.js?v=1.5.3';
-import {MideaEngine,MIDEA_PROFILE,validateMideaProfile,validateMideaValue,displayMideaValue,inspectMidea,isMideaRequest,mideaQuick,mideaDemo} from './midea.js?v=1.5.3';
+import {BurstReader,encode48} from './ch340.js?v=1.5.4';
+let savedManual=null;
+let direct=false, reachedCap=false, pollSeen=false, openingDirect=false;
+const burstReader=new BurstReader((request,raw)=>{
+  if(!direct||!transport.connected)return;
+  add({direction:'RX',kind:'chunk',source:'串口',protocol:'fujitsu',bytes:raw,description:'CH340 實際取樣 · 48000 8N1'});
+  if(!request){
+    add({direction:'RX',source:'串口',kind:'error',protocol:'fujitsu',error:true,bytes:raw,description:'未知取樣，未回覆。直連模式不解碼寫入。'});
+    return;
+  }
+  const {name,bytes}=request;
+  if(name==='Init1'||name==='Init2'){reachedCap=false;pollSeen=false;}
+  if(name==='CAP')reachedCap=true;
+  if(name==='A'||name==='B')pollSeen=true;
+  expireDiscovery();detectSource='串口';
+  processEvent({type:'frame',protocol:'fujitsu',bytes},'串口');
+  renderDiscovery();
+});
+import {count,newProbe,describe} from './uart-probe.js?v=1.5.4';
+let probe=newProbe(),queued=false;
+function paintProbe(){
+  if(queued)return;
+  queued=true;
+  requestAnimationFrame(()=>{
+    queued=false;
+    const hint=document.getElementById('fujitsu-port-hint');
+    if(!hint || hint.hidden)return;
+    let panel=document.getElementById('wire-counts');
+    if(!panel){
+      panel=document.createElement('span');panel.id='wire-counts';
+      panel.style.cssText='display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px;line-height:1.6;font-variant-numeric:tabular-nums';
+      hint.append(panel);
+    }
+    panel.textContent=describe(probe);
+  });
+}
+
+import {PROFILES} from './catalog.js?v=1.5.4';
+import {getBuzzerStatus} from './buzzer.js?v=1.5.4';
+import {DeviceEngine,frame,parseHex,hex,hexWord,xor,checkFrame,decode,displayValue as taiDisplayValue,validateProfile,validateValue as taiValidateValue,signed} from './protocol.js?v=1.5.4';
+import {SerialTransport} from './serial.js?v=1.5.4';
+import {Capture,PacketWindow} from './capture.js?v=1.5.4';
+import {initTranslator} from './translator-ui.js?v=1.5.4';
+import {S21Engine,S21_PROFILE,S21_COMMANDS,frameS21,checkS21,checksumS21,decodeS21,validateS21Profile,validateS21Value,displayS21Value} from './s21.js?v=1.5.4';
+import {DiscoveryParser,DiscoverySession,SERIAL_PRESETS,SERIAL_GAP_MS,isTaiRequest,isS21Request,isCN105DiscoveryRequest,isX50ADiscoveryRequest} from './discovery.js?v=1.5.4';
+import {CN105Engine,CN105_PROFILE,validateCN105Profile,validateCN105Value,displayCN105Value,connectCN105,queryCN105,sampleSetCN105,decodeCN105,inspectCN105} from './cn105.js?v=1.5.4';
+import {X50AEngine,X50A_PROFILE,validateX50AProfile,validateX50AValue,displayX50AValue,connectX50A,queryX50A,sampleSetX50A,sampleFanX50A,decodeX50A,inspectX50A} from './x50a.js?v=1.5.4';
+import {FujitsuEngine,FUJITSU_PROFILE,FUJITSU_GROUPS,validateFujitsuProfile,validateFujitsuValue,displayFujitsuValue,initFujitsu,readFujitsu,writeFujitsu,decodeFujitsu,inspectFujitsu,isFujitsuRequest} from './fujitsu.js?v=1.5.4';
+import {GreeEngine,GREE_PROFILE,validateGreeProfile,validateGreeValue,displayGreeValue,inspectGree,isGreeRequest,greeQuick,greeDemo} from './gree.js?v=1.5.4';
+import {MideaEngine,MIDEA_PROFILE,validateMideaProfile,validateMideaValue,displayMideaValue,inspectMidea,isMideaRequest,mideaQuick,mideaDemo} from './midea.js?v=1.5.4';
 const air=new Map([
   ['gree',{name:'格力 Gree',uart:'4800 8E1',Engine:GreeEngine,base:GREE_PROFILE,validate:validateGreeProfile,value:validateGreeValue,display:displayGreeValue,request:isGreeRequest,inspect:inspectGree,quick:greeQuick,demo:greeDemo}],
   ['midea',{name:'美的 Midea',uart:'9600 8N1',Engine:MideaEngine,base:MIDEA_PROFILE,validate:validateMideaProfile,value:validateMideaValue,display:displayMideaValue,request:isMideaRequest,inspect:inspectMidea,quick:mideaQuick,demo:mideaDemo}]
@@ -41,10 +78,20 @@ const parser=new DiscoveryParser(),discovery=new DiscoverySession({parser}),capt
 function snapshot(){revision++;snapshots.set(revision,structuredClone(engine.profile));}
 snapshot();
 function notify(message,success=false){$('notice').textContent=message;$('notice').classList.toggle('success',success);$('notice').hidden=false;}
-function add(record){const entry=capture.add({profileRevision:revision,protocol:discovery.protocol||currentProtocol(),...record});scheduleRender();return entry;}
+function add(record){if(record.source==="串口"){count(probe,record);paintProbe();}const entry=capture.add({profileRevision:revision,protocol:discovery.protocol||currentProtocol(),...record});scheduleRender();return entry;}
 function scheduleRender(){if(renderPending)return;renderPending=true;requestAnimationFrame(()=>{renderPending=false;renderStats();if(!paused)renderLog();});}
 function serialFailure(error){add({direction:'SYS',kind:'event',source:'串口',error:true,description:error.message});notify(error.message);}
-const transport=new SerialTransport({onData:bytes=>receive(bytes,'串口'),onError:serialFailure,onState:(connected,info,meta)=>{
+const transport=new SerialTransport({onData:bytes=>direct?burstReader.accept(bytes):receive(bytes,'串口'),onError:serialFailure,onState:(connected,info,meta)=>{burstReader.reset();
+  if(!connected && savedManual){
+    for(const [id,value] of Object.entries(savedManual))$(id).value=value;
+    savedManual=null;
+  }
+  direct=!!(connected&&openingDirect);
+  if(direct && $('serial-mode').value==='manual'){
+    savedManual=Object.fromEntries(['baud','data-bits','parity','stop-bits'].map(id=>[id,$(id).value]));
+  }
+  reachedCap=pollSeen=false;
+  if(connected){probe=newProbe(info);paintProbe();}
   mode=connected?'serial':'idle';if(!meta?.reconfigured)parser.clear();if(connected&&!meta?.reconfigured){resetDiscovery();detectSource='串口';}
   if(meta?.options){serialOptions=meta.options;$('baud').value=serialOptions.baudRate;$('data-bits').value=serialOptions.dataBits;$('parity').value=serialOptions.parity;$('stop-bits').value=serialOptions.stopBits;}
   $('connection-status').textContent=connected?'串口已連線':'未連線';
@@ -56,7 +103,7 @@ const transport=new SerialTransport({onData:bytes=>receive(bytes,'串口'),onErr
   renderDiscovery();
 }});
 let discoveryGeneration=0,candidateQueue=null;
-function lockPortControls(locked){for(const id of ['protocol-mode','serial-mode','baud','data-bits','parity','stop-bits','device-type','auto-device','demo','inject','test-command','import-profile','rescan'])$(id).disabled=locked;document.querySelectorAll('#quick-commands button').forEach(b=>b.disabled=locked);}
+function lockPortControls(locked){$('direct-connect').disabled=locked;for(const id of ['protocol-mode','serial-mode','baud','data-bits','parity','stop-bits','device-type','auto-device','demo','inject','test-command','import-profile','rescan'])$(id).disabled=locked;document.querySelectorAll('#quick-commands button').forEach(b=>b.disabled=locked);}
 const serialLabel=o=>`${o.baudRate} · ${o.dataBits}${o.parity[0].toUpperCase()}${o.stopBits}`;
 const presetOptions=key=>({...SERIAL_PRESETS[key],flowControl:'none',bufferSize:4096});
 const manualOptions=()=>({baudRate:Number($('baud').value),dataBits:Number($('data-bits').value),parity:$('parity').value,stopBits:Number($('stop-bits').value),flowControl:'none',bufferSize:4096});
@@ -133,7 +180,8 @@ function syncSerialInputs(){
 function setLabel(id,value){const el=$(id);if(el.textContent!==value)el.textContent=value;}
 function renderDiscovery(){
   const fixedFujitsu=$('protocol-mode').value==='fujitsu';
-  $('fujitsu-port-hint').hidden=!fixedFujitsu;
+  $('direct-connect').hidden=transport.connected;
+  $('fujitsu-port-hint').hidden=!fixedFujitsu; if(fixedFujitsu)paintProbe();
   $('protocol-selection-hint').hidden=fixedFujitsu;
   const protocol=discovery.protocol,offline=detectSource==='離線',prefix=offline?'離線示範 · ':'';
   setLabel('detected-protocol',prefix+(air.has(protocol)?air.get(protocol).name:protocol==='fujitsu'?'富士通 TFSXW1':protocol==='x50a'?'Daikin X50A':protocol==='cn105'?'三菱電機 CN105':protocol==='s21'?'Daikin S21':protocol==='taiseia'?'TaiSEIA':'尚未偵測'));
@@ -148,7 +196,16 @@ function renderDiscovery(){
   setLabel('handshake-evidence',discovery.evidence+(offline?'；僅離線測試，非實體控制器':''));
   const fixed=air.get($('protocol-mode').value);
   setLabel('scan-status',transport.connected&&discovery.candidate?serialLabel(serialOptions)+' · 候選確認中，10 秒內等待兩組問答':scan.active?`偵測中 · ${serialLabel(serialOptions)} · 每組 4 秒 · 剩餘 ${Math.max(0,Math.ceil((scan.deadline-performance.now())/1000))} 秒`:transport.connected?`${serialLabel(serialOptions)} · ${protocol?'協議已鎖定':'等待控制器；可按重新偵測'}`:$('serial-mode').value==='auto'?($('protocol-mode').value==='auto'?'自動：TaiSEIA／富士通／美的 9600 8N1 → S21 2400 8E2 → CN105 2400 8E1 → X50A 9600 8E1／8E2 → 格力 4800 8E1':'固定 '+(fixed?fixed.name+' · '+fixed.uart:$('protocol-mode').value==='fujitsu'?'富士通 · 9600 8N1 · 回覆延遲建議 0 ms':$('protocol-mode').value==='x50a'?'X50A · 9600 8E1':$('protocol-mode').value==='cn105'?'CN105 · 2400 8E1':$('protocol-mode').value==='s21'?'S21 · 2400 8E2':'TaiSEIA · 9600 8N1')+'；選取 COM 後開始'):'使用手動串口參數；依有效封包辨識協議');
-  $('rescan').disabled=scan.busy||!!uartAlignment||transport.opening;
+  $('rescan').disabled=direct||scan.busy||!!uartAlignment||transport.opening;
+  if(direct){
+    setLabel('scan-status','CH340 直連實驗 · 48000 8N1 → 反相 9600 · 保持分頁在前景');
+    setLabel('protocol-evidence','依本次 ESPHome 的五種固定取樣比對，無法驗證任意封包。');
+    setLabel('handshake-evidence','僅握手、能力及 A／B 讀取。封包列表為重建資料，勾選原始區塊查看實際取樣。');
+    if(!stale&&discovery.stage==='established'){
+      setLabel('handshake-state',pollSeen?'已收到狀態輪詢':reachedCap?'已收到能力查詢':'已送出 ACK2，待能力查詢');
+      $('handshake-state').className=pollSeen||reachedCap?'confirmed':'';
+    }
+  }
 }
 $('rescan').addEventListener('click',async()=>{
   if(transport.opening||uartAlignment||scan.busy)return;stopScan();resetDiscovery(true);
@@ -255,6 +312,7 @@ const alignmentChecks={
   gree:isGreeRequest,midea:isMideaRequest
 };
 function needsAlignment({protocol,bytes,type}){
+  if(direct)return false;
   // Another event in the same USB chunk can establish the session before
   // this pre-parsed event runs. Do not reopen a committed UART for it.
   if(discovery.protocol&&!discovery.candidate&&protocol!==discovery.protocol)return false;
@@ -300,11 +358,11 @@ function processEvent(event,source){
     }else preCandidateId=null;
     showDevice(observed.deviceId);
   }
-  const entry=add({direction:'RX',source,protocol,kind:'frame',bytes,checksumValid:true,description:air.has(protocol)?air.get(protocol).inspect(bytes,engine.profile.protocol===protocol?engine.profile:undefined).summary:protocol==='fujitsu'?decodeFujitsu(bytes):protocol==='x50a'?decodeX50A(bytes):protocol==='cn105'?decodeCN105(bytes):protocol==='s21'?decodeS21(bytes):decode(bytes,engine.profile,'RX')});
+  const entry=add({direction:'RX',source,protocol,kind:'frame',bytes,reconstructed:direct,checksumValid:direct?null:true,description:air.has(protocol)?air.get(protocol).inspect(bytes,engine.profile.protocol===protocol?engine.profile:undefined).summary:protocol==='fujitsu'?decodeFujitsu(bytes):protocol==='x50a'?decodeX50A(bytes):protocol==='cn105'?decodeCN105(bytes):protocol==='s21'?decodeS21(bytes):decode(bytes,engine.profile,'RX')});
   if(observed.echo){entry.description+=' · '+observed.reason;entry.echo=true;return;}
   if(!observed.accepted){entry.description+=' · '+observed.reason;entry.error=true;capture.counts.error++;return;}
   if(!$('auto-reply').checked){entry.description+=' · 自動回覆已停用';return;}
-  const result=engine.handle(bytes);entry.description=result.reason;entry.accepted=result.accepted;entry.change=result.change;entry.changes=result.changes;
+  const result=engine.handle(bytes);entry.description=(direct?'依取樣重建 · ':'')+result.reason;entry.accepted=result.accepted;entry.change=result.change;entry.changes=result.changes;
   if(!result.accepted){entry.error=true;capture.counts.error++;}
   // Normal TFSXW1 initialization and A/B/C polling never change a control.
   // Leave in-progress edits and the form alone on this frequent reply path.
@@ -326,7 +384,10 @@ function processEvent(event,source){
         stopScan();add({direction:'SYS',kind:'event',source,protocol,description:'兩組問答完成，已鎖定 '+air.get(protocol).name});
       }
     }}renderDiscovery();};
-  if(source==='串口')transport.send(Uint8Array.from(responses.flatMap(b=>Array.from(b))),profile.replyDelay,sent,signal).catch(()=>{});else sent();
+  if(source==='串口'){
+    const wire=direct?encode48(responses[0]):Uint8Array.from(responses.flatMap(b=>Array.from(b)));
+    transport.send(wire,direct?0:profile.replyDelay,sent,signal).catch(()=>{});
+  }else sent();
 }
 setInterval(()=>{
   expireDiscovery();
@@ -402,6 +463,22 @@ $('demo').addEventListener('click',()=>{if(transport.connected||transport.openin
   if(isX50A()){const c=connectX50A();receive(c.slice(0,2),'離線');receive(c.slice(2),'離線');for(const b of [queryX50A(0xba),queryX50A(0xbb),sampleSetX50A(),sampleFanX50A(),queryX50A(0xca),queryX50A(0xbd),queryX50A(0xbe),queryX50A(0xb7)])receive(b,'離線');notify('X50A 離線示範完成：AA 初始化、型號、開機／24.5°C、風速 3／擺風與狀態讀回；不是實體握手。',true);return;}if(isCN105()){const c=connectCN105();receive(c.slice(0,4),'離線');receive(c.slice(4),'離線');receive(queryCN105(2),'離線');receive(sampleSetCN105(),'離線');for(const code of [2,3,4,6,9,0x42])receive(queryCN105(code),'離線');notify('CN105 離線示範完成：CONNECT、7A、後續查詢、SET／61 ACK、狀態讀回；不是實體握手。',true);return;}if(isS21()){
   const f1=frameS21('F1');receive(f1.slice(0,2),'離線');receive(f1.slice(2),'離線');receive(Uint8Array.of(6),'離線');receive(frameS21('D1',[49,51,76,53]),'離線');receive(frameS21('F1'),'離線');receive(Uint8Array.of(6),'離線');receive(frameS21('RH'),'離線');receive(Uint8Array.of(6),'離線');notify('S21 離線示範已完成：查詢、ACK、控制與讀回。此確認來自示範資料，尚未使用實體串口。',true);return;}
   const p=engine.profile,sample={1:[3,26],3:[2,2],4:[3,55],8:[1,3],14:[21,1],15:[2,3]}[p.saId],requests=[frame(0,0,65535),frame(0,7,65535),frame(p.saId,128,1),frame(p.saId,128|sample[0],sample[1]),frame(p.saId,sample[0],65535),frame(0,8,65535)];receive(requests[0].slice(0,2),'離線');receive(Uint8Array.from([...requests[0].slice(2),...requests.slice(1).flatMap(b=>Array.from(b))]),'離線');notify(p.name+' 離線註冊、讀寫與狀態查詢完成；所有握手證據標記為離線。',true);
+});
+$('direct-connect').addEventListener('click',async()=>{
+  if(!isSecureContext||!navigator.serial)return notify('需要 Chrome 或 Edge，請透過本機伺服器開啟。');
+  if(transport.connected||transport.opening)return;
+  $('protocol-mode').value='fujitsu';
+  $('protocol-mode').dispatchEvent(new Event('change'));
+  $('auto-reply').checked=true;
+  resetDiscovery();detectSource='串口';
+  lockPortControls(true);$('connect').disabled=true;openingDirect=true;
+  try{
+    serialOptions={...presetOptions('fujitsu'),baudRate:48000};
+    if(!await transport.connect(serialOptions,navigator.serial,{filters:[{usbVendorId:0x1a86,usbProductId:0x7523}]}))return;
+    snapshot();
+    notify('CH340 實驗模式 · 只回覆兩段初始化與三組固定查詢。不支援寫入控制，請保持分頁在前景。',true);
+  }catch(e){notify(e.name==='NotFoundError'?'已取消串口選擇':e.message);}
+  finally{openingDirect=false;$('connect').disabled=false;lockPortControls(transport.connected);syncSerialInputs();renderDiscovery();}
 });
 $('connect').addEventListener('click',async()=>{
   if(!isSecureContext)return notify('Web Serial 需要 HTTPS 或 localhost');

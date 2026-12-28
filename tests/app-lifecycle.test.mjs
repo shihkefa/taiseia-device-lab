@@ -1094,3 +1094,31 @@ for(const profile of PROFILES){
     assert.equal(app.writes.length,2);
   });
 }
+
+test('CH340 experimental button: two ACKs, capability response, A/B, reject unknown, disconnect',async context=>{
+ const app=await appHarness(context);
+ app.element('protocol-mode').dispatchEvent=ev=>app.fire('protocol-mode',ev.type);
+ const {makeTable}=await import('../dist/ch340.js');
+ const {FujitsuEngine}=await import('../dist/fujitsu.js');
+ const table=makeTable(new FujitsuEngine());
+ app.element('serial-mode').value='manual';
+ app.element('baud').value='19200';
+ app.element('parity').value='even';
+ const pending=app.fire('direct-connect');app.request.resolve(app.port);await pending;
+ assert.equal(app.opens.length,1);assert.equal(app.opens[0].options.baudRate,48000);
+ assert.equal(app.element('protocol-mode').value,'fujitsu');
+ for(const [i,row] of table.entries()){
+   await app.push(Array.from(row.sig,x=>x==='F'?240:0),true);
+   await new Promise(resolve=>setTimeout(resolve,10));
+   assert.equal(app.writes.length,i+1,row.name);
+   assert.deepEqual(app.writes[i],row.wire);
+ }
+ assert.match(app.element('handshake-state').textContent,/狀態輪詢/);
+ await app.push([0,1,2,3]);await new Promise(resolve=>setTimeout(resolve,15));
+ assert.equal(app.writes.length,5);assert.equal(app.opens.length,1);
+ app.paint();
+ assert.match(app.element('wire-counts').textContent,/讀取命令 × 3/);
+ await app.fire('disconnect');assert.equal(app.element('direct-connect').hidden,false);
+ assert.equal(app.element('baud').value,'19200');
+ assert.equal(app.element('parity').value,'even');
+});

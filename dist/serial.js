@@ -6,12 +6,12 @@ export class SerialTransport {
     this.session=null; this.opening=false; this.generation=0;
   }
   get connected(){return Boolean(this.session?.active);}
-  async connect(options,serial=globalThis.navigator?.serial) {
+  async connect(options,serial=globalThis.navigator?.serial,requestOptions) {
     if(this.session||this.opening)throw Error('串口已連線或正在連接');
     if(!serial)throw Error('此瀏覽器不支援 Web Serial，請使用桌面 Chrome 或 Edge');
     const generation=++this.generation; this.opening=true;
     try {
-      const port=await serial.requestPort();
+      const port=requestOptions?await serial.requestPort(requestOptions):await serial.requestPort();
       if(generation!==this.generation)return false;
       return await this.openPort(port,serial,options,generation,false);
     } finally {this.opening=false;}

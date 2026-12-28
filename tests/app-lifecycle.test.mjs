@@ -20,7 +20,7 @@ function deferred() {
 // streams and existing read-only inspection tool. No private app state is exposed.
 async function appHarness(context,{holdOpen=false,mockClock=false}={}) {
   const elements=new Map(),tools=new Map(),originals=new Map(),connections=[];
-  const intervals=[],opens=[],writes=[];
+  const intervals=[],opens=[],writes=[],paints=[];
   const request=deferred(),openGate=deferred(),openStarted=deferred();
   let incoming,now=0,requestCount=0,closeCount=0;
   function element(id) {
@@ -81,9 +81,8 @@ async function appHarness(context,{holdOpen=false,mockClock=false}={}) {
 
   setGlobal('window',{addEventListener(){}});
   setGlobal('isSecureContext',true);
-  // Render callbacks are unnecessary for these assertions. Scan intervals are
-  // driven explicitly so UART timing is tested without waiting in real time.
-  setGlobal('requestAnimationFrame',()=>0);
+  // Drive paints independently from the serial streams and scan intervals.
+  setGlobal('requestAnimationFrame',callback=>paints.push(callback));
   setGlobal('setInterval',(callback,delay)=>{intervals.push({callback,delay});return intervals.length;});
   if(mockClock)setGlobal('performance',{now:()=>now});
   setGlobal('navigator',{
@@ -110,6 +109,7 @@ async function appHarness(context,{holdOpen=false,mockClock=false}={}) {
   await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
   return {
     element,fire,request,openGate,openStarted,port,opens,writes,
+    paint(){for(const callback of paints.splice(0))callback();},
     get requestCount(){return requestCount;},
     get closeCount(){return closeCount;},
     connect(){const pending=fire('connect');connections.push(pending);return pending;},
@@ -563,7 +563,75 @@ test('translating a D1 command while physically connected cannot write UART or c
     assert.deepEqual(after.records,before.records);
   });
 
-import {initFujitsu,readFujitsu,writeFujitsu,FUJITSU_PROFILE} from '../dist/fujitsu.js';
+import {initFujitsu,readFujitsu,writeFujitsu,FUJITSU_PROFILE,FUJITSU_GROUPS,FujitsuEngine} from '../dist/fujitsu.js';
+
+test('Fujitsu Web Serial replies keep flowing with a full log, paused paints and fragmented polling',
+  {timeout:7000,concurrency:false},async context=>{
+    const app=await appHarness(context),el=app.element,log=el('packet-log');
+    let replacements=0,formWrites=0,summary=el('state-summary').innerHTML;
+    const rows=[];
+    function append(html){
+      for(const [,id] of html.matchAll(/data-record="(\d+)"/g)){
+        const row={dataset:{record:id},remove(){rows.splice(rows.indexOf(this),1);},
+          classList:{add(){},remove(){}},closest:()=>row,querySelector:()=>null};
+        rows.push(row);
+      }
+    }
+    Object.defineProperties(log,{
+      innerHTML:{set(html){replacements++;rows.length=0;append(html);}},
+      firstElementChild:{get:()=>rows[0]},lastElementChild:{get:()=>rows.at(-1)}
+    });
+    log.querySelector=()=>null;
+    log.insertAdjacentHTML=(where,html)=>{assert.equal(where,'beforeend');append(html);};
+    el('device-type').value='fujitsu';app.fire('device-type','change');
+    const connecting=app.connect();app.request.resolve(app.port);await connecting;
+    Object.defineProperty(el('state-summary'),'innerHTML',{
+      get:()=>summary,set(html){formWrites++;summary=html;}
+    });
+    const engine=new FujitsuEngine(),expected=[];
+    const send=async (frames,fragment=false)=>{
+      for(const f of frames)expected.push(Array.from(engine.handle(f).responses[0]));
+      await app.push(frames.flatMap(f=>Array.from(f)),fragment);
+      assert.equal(app.writes.length,expected.length,'TX completion cannot depend on a paint');
+    };
+    await send([initFujitsu()],true);
+    await send([initFujitsu(2)],true);
+    await send(['init1','init2','init3'].map(name=>readFujitsu(FUJITSU_GROUPS[name])));
+    const cycle=['A','B','C'].map(name=>readFujitsu(FUJITSU_GROUPS[name]));
+    app.paint();
+    for(let i=0;i<26;i++){
+      await send(Array(4).fill(cycle).flat());
+      app.paint();
+    }
+    assert.equal(rows.length,600);
+    assert.equal(replacements,1,'one initial render, then incremental appends and evictions');
+    const retained=rows.at(-1);
+    app.fire('pause');
+    await send(cycle,true);app.paint();
+    assert.equal(rows.at(-1),retained);
+    assert.equal(formWrites,0,'reading registers never redraws the form');
+    app.fire('pause');
+    assert.equal(rows.length,600);
+    assert.equal(rows.at(-7),retained,'resume reuses the original rows');
+    assert.equal(replacements,1);
+    app.fire('packet-log','click',{target:retained});
+    assert.ok(el('selected-id').textContent.startsWith('#'+retained.dataset.record+' '));
+    await send([writeFujitsu([[0x1000,1],[0x1002,245]])]);
+    await send(cycle);
+    app.paint();
+    assert.equal(formWrites,1);
+    assert.match(summary,/開機.*24.5 °C/);
+    assert.deepEqual(app.writes,expected);
+    const report=await app.inspect();
+    assert.equal(report.discovery.stage,'established');
+    assert.deepEqual(report.counts,{RX:expected.length,TX:expected.length,error:0});
+    assert.equal(app.opens.length,1);
+    app.fire('clear-log');
+    assert.equal(rows.length,0);
+    await send(cycle);
+    app.paint();
+    assert.equal(rows.length,6);
+  });
 
 test('Fujitsu workbench detects 8N1 automatically, replies, reads back and translates without injecting serial commands',
   {timeout:4000,concurrency:false},async context=>{

@@ -1,5 +1,5 @@
 // Appliance side of the Midea AC UART subset. See docs/midea.md for wire vectors.
-import {hex,hexWord} from './protocol.js?v=1.5.2';
+import {hex,hexWord} from './protocol.js?v=1.5.3';
 
 const bool={0:'關閉',1:'開啟'};
 const service=(id,name,command,raw,min,max,options={})=>({

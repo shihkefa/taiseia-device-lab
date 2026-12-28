@@ -1,16 +1,16 @@
-import {PROFILES} from './catalog.js?v=1.5.2';
-import {getBuzzerStatus} from './buzzer.js?v=1.5.2';
-import {DeviceEngine,frame,parseHex,hex,hexWord,xor,checkFrame,decode,displayValue as taiDisplayValue,validateProfile,validateValue as taiValidateValue,signed} from './protocol.js?v=1.5.2';
-import {SerialTransport} from './serial.js?v=1.5.2';
-import {Capture} from './capture.js?v=1.5.2';
-import {initTranslator} from './translator-ui.js?v=1.5.2';
-import {S21Engine,S21_PROFILE,S21_COMMANDS,frameS21,checkS21,checksumS21,decodeS21,validateS21Profile,validateS21Value,displayS21Value} from './s21.js?v=1.5.2';
-import {DiscoveryParser,DiscoverySession,SERIAL_PRESETS,SERIAL_GAP_MS,isTaiRequest,isS21Request,isCN105DiscoveryRequest,isX50ADiscoveryRequest} from './discovery.js?v=1.5.2';
-import {CN105Engine,CN105_PROFILE,validateCN105Profile,validateCN105Value,displayCN105Value,connectCN105,queryCN105,sampleSetCN105,decodeCN105,inspectCN105} from './cn105.js?v=1.5.2';
-import {X50AEngine,X50A_PROFILE,validateX50AProfile,validateX50AValue,displayX50AValue,connectX50A,queryX50A,sampleSetX50A,sampleFanX50A,decodeX50A,inspectX50A} from './x50a.js?v=1.5.2';
-import {FujitsuEngine,FUJITSU_PROFILE,FUJITSU_GROUPS,validateFujitsuProfile,validateFujitsuValue,displayFujitsuValue,initFujitsu,readFujitsu,writeFujitsu,decodeFujitsu,inspectFujitsu,isFujitsuRequest} from './fujitsu.js?v=1.5.2';
-import {GreeEngine,GREE_PROFILE,validateGreeProfile,validateGreeValue,displayGreeValue,inspectGree,isGreeRequest,greeQuick,greeDemo} from './gree.js?v=1.5.2';
-import {MideaEngine,MIDEA_PROFILE,validateMideaProfile,validateMideaValue,displayMideaValue,inspectMidea,isMideaRequest,mideaQuick,mideaDemo} from './midea.js?v=1.5.2';
+import {PROFILES} from './catalog.js?v=1.5.3';
+import {getBuzzerStatus} from './buzzer.js?v=1.5.3';
+import {DeviceEngine,frame,parseHex,hex,hexWord,xor,checkFrame,decode,displayValue as taiDisplayValue,validateProfile,validateValue as taiValidateValue,signed} from './protocol.js?v=1.5.3';
+import {SerialTransport} from './serial.js?v=1.5.3';
+import {Capture,PacketWindow} from './capture.js?v=1.5.3';
+import {initTranslator} from './translator-ui.js?v=1.5.3';
+import {S21Engine,S21_PROFILE,S21_COMMANDS,frameS21,checkS21,checksumS21,decodeS21,validateS21Profile,validateS21Value,displayS21Value} from './s21.js?v=1.5.3';
+import {DiscoveryParser,DiscoverySession,SERIAL_PRESETS,SERIAL_GAP_MS,isTaiRequest,isS21Request,isCN105DiscoveryRequest,isX50ADiscoveryRequest} from './discovery.js?v=1.5.3';
+import {CN105Engine,CN105_PROFILE,validateCN105Profile,validateCN105Value,displayCN105Value,connectCN105,queryCN105,sampleSetCN105,decodeCN105,inspectCN105} from './cn105.js?v=1.5.3';
+import {X50AEngine,X50A_PROFILE,validateX50AProfile,validateX50AValue,displayX50AValue,connectX50A,queryX50A,sampleSetX50A,sampleFanX50A,decodeX50A,inspectX50A} from './x50a.js?v=1.5.3';
+import {FujitsuEngine,FUJITSU_PROFILE,FUJITSU_GROUPS,validateFujitsuProfile,validateFujitsuValue,displayFujitsuValue,initFujitsu,readFujitsu,writeFujitsu,decodeFujitsu,inspectFujitsu,isFujitsuRequest} from './fujitsu.js?v=1.5.3';
+import {GreeEngine,GREE_PROFILE,validateGreeProfile,validateGreeValue,displayGreeValue,inspectGree,isGreeRequest,greeQuick,greeDemo} from './gree.js?v=1.5.3';
+import {MideaEngine,MIDEA_PROFILE,validateMideaProfile,validateMideaValue,displayMideaValue,inspectMidea,isMideaRequest,mideaQuick,mideaDemo} from './midea.js?v=1.5.3';
 const air=new Map([
   ['gree',{name:'格力 Gree',uart:'4800 8E1',Engine:GreeEngine,base:GREE_PROFILE,validate:validateGreeProfile,value:validateGreeValue,display:displayGreeValue,request:isGreeRequest,inspect:inspectGree,quick:greeQuick,demo:greeDemo}],
   ['midea',{name:'美的 Midea',uart:'9600 8N1',Engine:MideaEngine,base:MIDEA_PROFILE,validate:validateMideaProfile,value:validateMideaValue,display:displayMideaValue,request:isMideaRequest,inspect:inspectMidea,quick:mideaQuick,demo:mideaDemo}]
@@ -130,23 +130,24 @@ function syncSerialInputs(){
   if(automatic&&!transport.connected){const preset=SERIAL_PRESETS[scanCandidates()[0]];$('baud').value=preset.baudRate;$('data-bits').value=preset.dataBits;$('parity').value=preset.parity;$('stop-bits').value=preset.stopBits;}
   for(const id of ['baud','data-bits','parity','stop-bits'])$(id).disabled=transport.connected||automatic;
 }
+function setLabel(id,value){const el=$(id);if(el.textContent!==value)el.textContent=value;}
 function renderDiscovery(){
   const fixedFujitsu=$('protocol-mode').value==='fujitsu';
   $('fujitsu-port-hint').hidden=!fixedFujitsu;
   $('protocol-selection-hint').hidden=fixedFujitsu;
   const protocol=discovery.protocol,offline=detectSource==='離線',prefix=offline?'離線示範 · ':'';
-  $('detected-protocol').textContent=prefix+(air.has(protocol)?air.get(protocol).name:protocol==='fujitsu'?'富士通 TFSXW1':protocol==='x50a'?'Daikin X50A':protocol==='cn105'?'三菱電機 CN105':protocol==='s21'?'Daikin S21':protocol==='taiseia'?'TaiSEIA':'尚未偵測');
-  $('protocol-evidence').textContent=discovery.candidate?'候選協議 · 等待兩組有效問答':protocol?'依完整控制器命令與校驗確認；本輪已鎖定':'單一 ACK、雜訊或開啟串口不算辨識成功';
+  setLabel('detected-protocol',prefix+(air.has(protocol)?air.get(protocol).name:protocol==='fujitsu'?'富士通 TFSXW1':protocol==='x50a'?'Daikin X50A':protocol==='cn105'?'三菱電機 CN105':protocol==='s21'?'Daikin S21':protocol==='taiseia'?'TaiSEIA':'尚未偵測'));
+  setLabel('protocol-evidence',discovery.candidate?'候選協議 · 等待兩組有效問答':protocol?'依完整控制器命令與校驗確認；本輪已鎖定':'單一 ACK、雜訊或開啟串口不算辨識成功');
   const identified=['target-sa','s21-family','cn105-family','x50a-family','fujitsu-family','gree-family','midea-family'].includes(discovery.deviceBasis);
-  $('detected-device').textContent=identified?engine.profile.name:protocol==='taiseia'?'已宣告／預設 '+engine.profile.name:'待控制器定址';
-  $('device-evidence').textContent=air.has(protocol)?'依通訊格式辨識空調系列，實際機型未知':discovery.deviceBasis==='fujitsu-family'?'依 TFSXW1 封包辨識，實際室內機型號未知':discovery.deviceBasis==='x50a-family'?'依 X50A 格式辨識空調族；型號回覆為模擬宣告內容':discovery.deviceBasis==='cn105-family'?'依 01 30 標頭辨識 CN105 空調族；不含實際型號':discovery.deviceBasis==='target-sa'?'依控制器目標 SA 確認':discovery.deviceBasis==='s21-family'?'S21 空調族；不能由查詢識別實際型號':'SA=00 共通查詢不含設備類型，使用所選模擬設備';
+  setLabel('detected-device',identified?engine.profile.name:protocol==='taiseia'?'已宣告／預設 '+engine.profile.name:'待控制器定址');
+  setLabel('device-evidence',air.has(protocol)?'依通訊格式辨識空調系列，實際機型未知':discovery.deviceBasis==='fujitsu-family'?'依 TFSXW1 封包辨識，實際室內機型號未知':discovery.deviceBasis==='x50a-family'?'依 X50A 格式辨識空調族；型號回覆為模擬宣告內容':discovery.deviceBasis==='cn105-family'?'依 01 30 標頭辨識 CN105 空調族；不含實際型號':discovery.deviceBasis==='target-sa'?'依控制器目標 SA 確認':discovery.deviceBasis==='s21-family'?'S21 空調族；不能由查詢識別實際型號':'SA=00 共通查詢不含設備類型，使用所選模擬設備');
   const labels={waiting:'等待命令',detected:discovery.candidate?'等待有效狀態問答':'協議已辨識',responding:'已回覆，待確認','identity-sent':protocol==='fujitsu'?'已回覆初始化 1，等待初始化 2':protocol==='x50a'?'已回覆 X50A 初始化':protocol==='cn105'?'已回覆 CN105 連線':'已回覆設備識別',established:air.has(protocol)?'握手完成（兩組有效問答）':protocol==='fujitsu'?'兩階段握手流程完成':['cn105','x50a'].includes(protocol)?'握手流程完成（後續命令）':'握手流程完成（定址）','waiting-ack':'等待控制器 ACK',confirmed:'握手已確認（ACK）','no-ack':'後續查詢，未收到 ACK','ack-timeout':'控制器 ACK 逾時',rejected:'控制器拒絕回覆'};
   const stale=transport.connected&&discovery.lastRx!==null&&performance.now()-discovery.lastRx>15000;
-  $('handshake-state').textContent=prefix+(stale?'最近 15 秒未收到有效命令':labels[discovery.stage]);
+  setLabel('handshake-state',prefix+(stale?'最近 15 秒未收到有效命令':labels[discovery.stage]));
   $('handshake-state').className=!stale&&['confirmed','established'].includes(discovery.stage)?'confirmed':['ack-timeout','rejected'].includes(discovery.stage)?'warning':'';
-  $('handshake-evidence').textContent=discovery.evidence+(offline?'；僅離線測試，非實體控制器':'');
+  setLabel('handshake-evidence',discovery.evidence+(offline?'；僅離線測試，非實體控制器':''));
   const fixed=air.get($('protocol-mode').value);
-  $('scan-status').textContent=transport.connected&&discovery.candidate?serialLabel(serialOptions)+' · 候選確認中，10 秒內等待兩組問答':scan.active?`偵測中 · ${serialLabel(serialOptions)} · 每組 4 秒 · 剩餘 ${Math.max(0,Math.ceil((scan.deadline-performance.now())/1000))} 秒`:transport.connected?`${serialLabel(serialOptions)} · ${protocol?'協議已鎖定':'等待控制器；可按重新偵測'}`:$('serial-mode').value==='auto'?($('protocol-mode').value==='auto'?'自動：TaiSEIA／富士通／美的 9600 8N1 → S21 2400 8E2 → CN105 2400 8E1 → X50A 9600 8E1／8E2 → 格力 4800 8E1':'固定 '+(fixed?fixed.name+' · '+fixed.uart:$('protocol-mode').value==='fujitsu'?'富士通 · 9600 8N1 · 回覆延遲建議 0 ms':$('protocol-mode').value==='x50a'?'X50A · 9600 8E1':$('protocol-mode').value==='cn105'?'CN105 · 2400 8E1':$('protocol-mode').value==='s21'?'S21 · 2400 8E2':'TaiSEIA · 9600 8N1')+'；選取 COM 後開始'):'使用手動串口參數；依有效封包辨識協議';
+  setLabel('scan-status',transport.connected&&discovery.candidate?serialLabel(serialOptions)+' · 候選確認中，10 秒內等待兩組問答':scan.active?`偵測中 · ${serialLabel(serialOptions)} · 每組 4 秒 · 剩餘 ${Math.max(0,Math.ceil((scan.deadline-performance.now())/1000))} 秒`:transport.connected?`${serialLabel(serialOptions)} · ${protocol?'協議已鎖定':'等待控制器；可按重新偵測'}`:$('serial-mode').value==='auto'?($('protocol-mode').value==='auto'?'自動：TaiSEIA／富士通／美的 9600 8N1 → S21 2400 8E2 → CN105 2400 8E1 → X50A 9600 8E1／8E2 → 格力 4800 8E1':'固定 '+(fixed?fixed.name+' · '+fixed.uart:$('protocol-mode').value==='fujitsu'?'富士通 · 9600 8N1 · 回覆延遲建議 0 ms':$('protocol-mode').value==='x50a'?'X50A · 9600 8E1':$('protocol-mode').value==='cn105'?'CN105 · 2400 8E1':$('protocol-mode').value==='s21'?'S21 · 2400 8E2':'TaiSEIA · 9600 8N1')+'；選取 COM 後開始'):'使用手動串口參數；依有效封包辨識協議');
   $('rescan').disabled=scan.busy||!!uartAlignment||transport.opening;
 }
 $('rescan').addEventListener('click',async()=>{
@@ -240,7 +241,11 @@ function receive(bytes,source){
     for(const event of parser.flushSerial())processEvent(event,'串口');
     renderDiscovery();
   },SERIAL_GAP_MS);
-  renderDiscovery();
+  // A partial USB chunk has no new handshake evidence to display. During
+  // established Fujitsu polling the writer's completion updates the status.
+  const polling=source==='串口'&&discovery.protocol==='fujitsu'&&
+    discovery.stage==='established'&&$('auto-reply').checked;
+  if(!polling)renderDiscovery();
 }
 let uartAlignment=null;
 const alignmentChecks={
@@ -301,12 +306,17 @@ function processEvent(event,source){
   if(!$('auto-reply').checked){entry.description+=' · 自動回覆已停用';return;}
   const result=engine.handle(bytes);entry.description=result.reason;entry.accepted=result.accepted;entry.change=result.change;entry.changes=result.changes;
   if(!result.accepted){entry.error=true;capture.counts.error++;}
-  updateInputs();
+  // Normal TFSXW1 initialization and A/B/C polling never change a control.
+  // Leave in-progress edits and the form alone on this frequent reply path.
+  if(protocol!=='fujitsu'||result.changes?.length)updateInputs();
   if(protocol==='gree'&&result.changes?.length&&source==='離線')renderQuick();
   const responses=protocol!=='taiseia'?result.responses:result.response?[result.response]:[];
   if(!responses?.length)return;
   if(protocol==='taiseia'&&bytes[1]===0&&[0,4].includes(bytes[2]))discovery.declared=true;
-  const profile=structuredClone(engine.profile),rev=revision,session=discoveryGeneration;
+  const rev=revision,session=discoveryGeneration;
+  // TFSXW1 replies are already encoded. Only the configured delay and the
+  // immutable profile metadata for this revision are needed after the write.
+  const profile=protocol==='fujitsu'?snapshots.get(rev):structuredClone(engine.profile);
   const signal=candidateQueue?.signal;
   const sent=()=>{if(!snapshots.has(rev))snapshots.set(rev,profile);for(const response of responses){add({direction:'TX',source,protocol,kind:'frame',bytes:response,profileRevision:rev,requestId:entry.id,latencyMs:Number((performance.now()-entry.monotonicMs).toFixed(3)),checksumValid:true,description:air.has(protocol)?air.get(protocol).inspect(response,profile).summary:protocol==='fujitsu'?decodeFujitsu(response):protocol==='x50a'?decodeX50A(response):protocol==='cn105'?decodeCN105(response):protocol==='s21'?decodeS21(response):decode(response,profile,'TX',bytes),format:protocol==='taiseia'&&bytes[1]===0&&bytes[2]===0?'registration':profile.servicesFormat==='bare'&&bytes[1]===0&&bytes[2]===7?'bare-services':'standard',error:!result.accepted});if(session===discoveryGeneration&&result.accepted&&!signal?.aborted&&discovery.protocol===protocol){
       discovery.sent(protocol,bytes,response);
@@ -325,7 +335,48 @@ setInterval(()=>{
   void tickScan();
 },100);
 function renderStats(){$('rx-count').textContent=capture.counts.RX;$('tx-count').textContent=capture.counts.TX;$('error-count').textContent=capture.counts.error;$('log-count').textContent=capture.records.length;$('dropped-count').textContent=capture.dropped?`已移除最早 ${capture.dropped} 筆 · 請定期匯出`:'所有記錄僅保留在此瀏覽器工作階段';}
-function renderLog(){const search=$('log-search').value.trim().toLowerCase();const items=capture.records.filter(r=>($('show-chunks').checked||r.kind!=='chunk')&&(filter==='all'||filter==='error'&&r.error||r.direction===filter)&&(!search||`${hex(r.bytes)} ${r.description} ${r.source} ${r.protocol}`.toLowerCase().includes(search)));const el=$('packet-log'),atBottom=el.scrollTop+el.clientHeight>=el.scrollHeight-55;el.innerHTML=items.length?items.slice(-600).map(r=>{const date=new Date(r.timestamp),time=date.toLocaleTimeString('zh-TW',{hour12:false})+'.'+String(date.getMilliseconds()).padStart(3,'0');return `<button class="packet-row ${r.error?'error':''} ${r.id===selectedId?'selected':''}" data-record="${r.id}"><span><time>${time}</time><span class="direction ${r.direction==='TX'?'tx':''}">${escape(r.direction)}</span><span class="source">${escape(r.source)} · ${escape(air.has(r.protocol)?air.get(r.protocol).name:r.protocol==='fujitsu'?'富士通':r.protocol==='x50a'?'X50A':r.protocol==='cn105'?'CN105':r.protocol==='s21'?'S21':r.protocol==='taiseia'?'TaiSEIA':'待辨識')} / #${r.id}</span></span><span class="hex">${r.bytes.length?hex(r.bytes):'—'}${r.kind==='chunk'?'<small> RAW</small>':''}</span><span class="description">${escape(r.description)}</span></button>`;}).join(''):`<div class="empty-state"><span class="empty-icon">⌁</span><h3>${capture.records.length?'沒有符合的紀錄':'等待第一個封包'}</h3><p>連接串口，或先執行離線測試。</p></div>`;el.querySelectorAll('[data-record]').forEach(row=>row.addEventListener('click',()=>{selectedId=Number(row.dataset.record);renderDetail();el.querySelectorAll('.selected').forEach(e=>e.classList.remove('selected'));row.classList.add('selected');}));if(atBottom)el.scrollTop=el.scrollHeight;$('capture-state').textContent=paused?'畫面已暫停 · 擷取與回覆持續':`即時顯示 · ${items.length>600?'畫面顯示最新600筆，匯出保留全部':'重複封包逐筆保留'}`;}
+const logWindow=new PacketWindow();
+const logTime=new Intl.DateTimeFormat('zh-TW',{hour:'numeric',minute:'2-digit',second:'2-digit',hour12:false});
+function packetRow(r){
+  const date=new Date(r.timestamp),time=logTime.format(date)+'.'+String(date.getMilliseconds()).padStart(3,'0');
+  return `<button class="packet-row ${r.error?'error':''} ${r.id===selectedId?'selected':''}" data-record="${r.id}"><span><time>${time}</time><span class="direction ${r.direction==='TX'?'tx':''}">${escape(r.direction)}</span><span class="source">${escape(r.source)} · ${escape(air.has(r.protocol)?air.get(r.protocol).name:r.protocol==='fujitsu'?'富士通':r.protocol==='x50a'?'X50A':r.protocol==='cn105'?'CN105':r.protocol==='s21'?'S21':r.protocol==='taiseia'?'TaiSEIA':'待辨識')} / #${r.id}</span></span><span class="hex">${r.bytes.length?hex(r.bytes):'—'}${r.kind==='chunk'?'<small> RAW</small>':''}</span><span class="description">${escape(r.description)}</span></button>`;
+}
+$('packet-log').addEventListener('click',event=>{
+  const row=event.target.closest('[data-record]');
+  if(!row)return;
+  selectedId=Number(row.dataset.record);
+  renderDetail();
+  $('packet-log').querySelector('.selected')?.classList.remove('selected');
+  row.classList.add('selected');
+});
+function renderLog(){
+  const search=$('log-search').value.trim().toLowerCase(),chunks=$('show-chunks').checked;
+  const {rows,reset,overflow}=logWindow.update(capture.records,JSON.stringify([filter,chunks,search]),r=>
+    (chunks||r.kind!=='chunk')&&(filter==='all'||filter==='error'&&r.error||r.direction===filter)&&
+    (!search||`${hex(r.bytes)} ${r.description} ${r.source} ${r.protocol}`.toLowerCase().includes(search))
+  );
+  const el=$('packet-log');
+  if(!rows.length){
+    const empty=capture.records.length?'沒有符合的紀錄':'等待第一個封包';
+    if(el.firstElementChild?.querySelector('h3')?.textContent!==empty)
+      el.innerHTML=`<div class="empty-state"><span class="empty-icon">⌁</span><h3>${empty}</h3><p>連接串口，或先執行離線測試。</p></div>`;
+  }else{
+    const last=Number(el.lastElementChild?.dataset.record);
+    if(reset||last!==rows.at(-1).id||Number(el.firstElementChild?.dataset.record)!==rows[0].id){
+      const atBottom=el.scrollTop+el.clientHeight>=el.scrollHeight-55;
+      if(reset||!last||last<rows[0].id){
+        el.innerHTML=rows.map(packetRow).join('');
+      }else{
+        // Preserve retained rows, focus, and scroll position while streaming.
+        while(Number(el.firstElementChild.dataset.record)<rows[0].id)el.firstElementChild.remove();
+        const added=rows.filter(r=>r.id>last);
+        if(added.length)el.insertAdjacentHTML('beforeend',added.map(packetRow).join(''));
+      }
+      if(atBottom)el.scrollTop=el.scrollHeight;
+    }
+  }
+  $('capture-state').textContent=paused?'畫面已暫停 · 擷取與回覆持續':`即時顯示 · ${overflow?'畫面顯示最新600筆，匯出保留全部':'重複封包逐筆保留'}`;
+}
 function renderDetail(){const r=capture.records.find(r=>r.id===selectedId);$('translate-selected').disabled=!r||!r.bytes.length;if(!r){$('selected-id').textContent='選取一筆紀錄查看';$('packet-detail').textContent='選取封包後可查看各欄位、原始值與校驗結果。';return;}$('selected-id').textContent=`#${r.id} · ${r.source} · ${r.bytes.length} bytes`;if(['cn105','x50a','fujitsu','gree','midea'].includes(r.protocol)){const detail=air.has(r.protocol)?air.get(r.protocol).inspect(r.bytes,snapshots.get(r.profileRevision)):r.protocol==='fujitsu'?inspectFujitsu(r.bytes):r.protocol==='x50a'?inspectX50A(r.bytes):inspectCN105(r.bytes);$('packet-detail').innerHTML=`<p>${escape(detail.summary)}</p><div class="table-scroll"><table><thead><tr><th>位置</th><th>欄位</th><th>HEX</th><th>解讀</th></tr></thead><tbody>${detail.fields.map(f=>`<tr><td>${f.offset}</td><td>${escape(f.label)}</td><td>${f.raw}</td><td>${escape(f.value)}</td></tr>`).join('')}</tbody></table></div><p>${escape(detail.warnings.join('；'))}</p>`;return;}if(r.protocol==='s21'){renderS21Detail(r);return;}const frameKind=r.kind==='frame';$('packet-detail').innerHTML=`<div class="byte-grid">${r.bytes.map((b,i)=>`<div class="byte"><strong>${hex([b])}</strong><small>${(!frameKind||r.format==='bare-services'&&i>0&&i<r.bytes.length-1)?`[${i}]`:i===0?'LEN':i===1?'SA':i===2?'SERVICE':i===r.bytes.length-1?'XOR':r.bytes.length===6?(i===3?'DATA HI':'DATA LO'):`[${i}]`}</small></div>`).join('')}</div><div class="detail-description">${escape(r.description)}${frameKind?`<br>XOR：${hex([xor(r.bytes.slice(0,-1))])} · ${checkFrame(r.bytes)?'驗證通過':'不符'}`:''}${r.requestId?` · 回覆 #${r.requestId} · ${r.latencyMs} ms`:''}${r.change?`<br>狀態變更 0x${hex([r.change.id])}：${hexWord(r.change.before)} → ${hexWord(r.change.after)}`:''}<br>設定檔版本 ${r.profileRevision} · ${escape(r.timestamp)}</div>${tupleDetail(r)}`;}
 function inject(){if(transport.connected||transport.opening)return notify('實體連線期間停用離線命令，避免混淆擷取來源');try{mode='offline';receive(parseHex($('test-command').value),'離線');notify('離線命令已送入同一個設備引擎；未使用實體串口。',true);}catch(e){notify(e.message);}}
 $('inject').addEventListener('click',inject);

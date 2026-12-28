@@ -1,11 +1,11 @@
-import {PROFILES} from './catalog.js?v=1.5.2';
-import {checkFrame} from './protocol.js?v=1.5.2';
-import {checkS21,commandS21,ACK,NAK} from './s21.js?v=1.5.2';
-import {checkCN105,isCN105Request,cn105WriteValues,isCompatibleCN105Get,CN105_QUERIES} from './cn105.js?v=1.5.2';
-import {checkX50A,isX50ARequest,x50aWriteValues} from './x50a.js?v=1.5.2';
-import {checkFujitsu,isFujitsuRequest,isFujitsuResponse} from './fujitsu.js?v=1.5.2';
-import {checkGree,isGreeRequest,isGreeResponse} from './gree.js?v=1.5.2';
-import {checkMidea,isMideaRequest,isMideaResponse,matchesMideaResponse} from './midea.js?v=1.5.2';
+import {PROFILES} from './catalog.js?v=1.5.3';
+import {checkFrame} from './protocol.js?v=1.5.3';
+import {checkS21,commandS21,ACK,NAK} from './s21.js?v=1.5.3';
+import {checkCN105,isCN105Request,cn105WriteValues,isCompatibleCN105Get,CN105_QUERIES} from './cn105.js?v=1.5.3';
+import {checkX50A,isX50ARequest,x50aWriteValues} from './x50a.js?v=1.5.3';
+import {checkFujitsu,isFujitsuRequest,isFujitsuResponse} from './fujitsu.js?v=1.5.3';
+import {checkGree,isGreeRequest,isGreeResponse} from './gree.js?v=1.5.3';
+import {checkMidea,isMideaRequest,isMideaResponse,matchesMideaResponse} from './midea.js?v=1.5.3';
 export const SERIAL_PRESETS={taiseia:{baudRate:9600,dataBits:8,parity:'none',stopBits:1},s21:{baudRate:2400,dataBits:8,parity:'even',stopBits:2},cn105:{baudRate:2400,dataBits:8,parity:'even',stopBits:1},x50a:{baudRate:9600,dataBits:8,parity:'even',stopBits:1},'x50a-e2':{baudRate:9600,dataBits:8,parity:'even',stopBits:2}};
 // Web Serial has no line-inversion flag. The upstream controller's inverted
 // UART needs matching hardware. Its decoded bytes share TaiSEIA's 8N1 slot.

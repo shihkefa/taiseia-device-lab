@@ -723,6 +723,84 @@ async function openAuto(context,select){
   return app;
 }
 
+
+// Byte fixtures from the D17 probe replay (synthetic, not from customer devices).
+// The prior multi-protocol probes and wake idle are the part an offline demo skips.
+test('selecting Fujitsu pins 9600 8N1 through D17 probing, wake and all nine exchanges',async context=>{
+  const app=await openAuto(context,'fujitsu');
+  assert.equal(app.element('protocol-mode').value,'fujitsu');
+  assert.equal(app.element('serial-mode').value,'auto');
+  assert.equal(app.element('fujitsu-port-hint').hidden,false);
+  assert.equal(Number(app.element('fujitsu-delay').value),0);
+  assert.deepEqual(app.opens[0].options,{baudRate:9600,dataBits:8,parity:'none',stopBits:1,flowControl:'none',bufferSize:4096});
+  await app.push(registerTai,true);
+  assert.equal(app.writes.length,0,'must not answer the preceding common registration');
+  for(let t=4000;t<=24000;t+=4000)await app.advanceTo(t);
+  assert.equal(app.opens.length,1,'never rotate the UART while waiting');
+  // Model the wrong-polarity INIT1 received by a standard USB UART.
+  // The receiver may include trailing bytes with an invalid stop bit.
+  for(const [i,hex] of ['fffffff7ffffffff01','fffffff7ffffffff0102','fffffff7ffffffff01'].entries()){
+    await app.advanceTo(24600+400*i);
+    await app.push(Buffer.from(hex,'hex'),true);
+    assert.equal(app.writes.length,0);
+  }
+  const exchanges=[
+    ['000000000400000000fffb','000000000101fffd'],
+    ['010000000400040001fff5','010000000101fffc'],
+    ['030000000400010101fff5','0300000009010001000001010000ffef'],
+    ['030000001c0110011101120113011401150117011a011d01200130013101420143fe0f','03000000390101100001011100010112000101130001011400010115000101170001011a0001011d00010120000101300006013100010142000601430001fdd9'],
+    ['03000000140150015101520153015401550156017001710193fc25','03000000290101500001015100010152000101530001015400000155000001560000017000010171000101930001fc08'],
+    ['030000001a10001001100210031010101110a01022102310a9103110331034fcc5','03000000350110000000100100011002010410030000101000011011000010a00001102200031023000010a900031031018110331e2d10340000fbce'],
+    ['03000000261100110111021103110411051106110711081109112011211144120012011202120312041141fd91','030000004d011100000011010000110200001103ffff1104ffff1105ffff1106ffff1107ffff110800001109ffff1120000011210000114400001200ffff1201ffff1202ffff1203ffff1204ffff1141ffffe581'],
+    ['03000000181400140114021403140414051406140e200020202021f001fd8f','0300000031011400ffff1401ffff1402ffff1403ffff1404ffff1405ffff1406ffff140effff2000ffff20201fbd20210000f001ffffe8ad'],
+    ['030000001a10001001100210031010101110a01022102310a9103110331034fcc5','03000000350110000000100100011002010410030000101000011011000010a00001102200031023000010a900031031018110331e2d10340000fbce']
+  ];
+  for(const [n,[tx,rx]] of exchanges.entries()){
+    await app.advanceTo(26100+n*400);
+    await app.push(Buffer.from(tx,'hex'),true);
+    assert.equal(app.writes.length,n+1);
+    assert.equal(Buffer.from(app.writes[n]).toString('hex'),rx);
+    assert.equal((await app.inspect()).discovery.stage,n?'established':'identity-sent');
+  }
+  const state=await app.inspect();
+  assert.equal(state.device.saId,'fujitsu');
+  assert.equal(state.discovery.protocol,'fujitsu');
+  assert.equal(app.opens.length,1);
+});
+
+test('Fujitsu device pin preserves manual UART and previous discovery preferences',async context=>{
+  const app=await appHarness(context);
+  const choose=(id,value)=>{app.element(id).value=value;app.fire(id,'change');};
+  choose('device-type','fujitsu');
+  choose('device-type','s21');
+  assert.equal(app.element('protocol-mode').value,'auto');
+  assert.equal(app.element('fujitsu-port-hint').hidden,true);
+  assert.equal(app.element('baud').value,2400);
+  choose('protocol-mode','cn105');
+  choose('device-type','fujitsu');
+  choose('device-type','4');
+  assert.equal(app.element('protocol-mode').value,'taiseia');
+  assert.equal((await app.inspect()).device.saId,4);
+  choose('serial-mode','manual');
+  app.element('baud').value='19200';app.element('parity').value='even';
+  choose('device-type','fujitsu');
+  assert.equal(app.element('protocol-mode').value,'fujitsu');
+  assert.equal(app.element('serial-mode').value,'manual');
+  assert.equal(app.element('baud').value,'19200');
+  assert.equal(app.element('parity').value,'even');
+});
+
+test('user can explicitly return to automatic protocol discovery after choosing Fujitsu',async context=>{
+  const app=await appHarness(context);
+  app.element('device-type').value='fujitsu';app.fire('device-type','change');
+  app.element('protocol-mode').value='auto';app.fire('protocol-mode','change');
+  const opening=app.connect();app.request.resolve(app.port);await opening;
+  await app.push(registerTai,true);
+  assert.equal(app.element('protocol-mode').value,'auto');
+  assert.equal((await app.inspect()).discovery.protocol,'taiseia');
+  assert.equal(app.writes.length,1);
+});
+
 test('S21 frame crossing a scan boundary completes at 2400 8E2 without a reopen',async context=>{
   const app=await openAuto(context);
   await app.advanceTo(4000);await app.advanceTo(7995);

@@ -113,11 +113,11 @@ async function appHarness(context,{holdOpen=false,mockClock=false}={}) {
     get requestCount(){return requestCount;},
     get closeCount(){return closeCount;},
     connect(){const pending=fire('connect');connections.push(pending);return pending;},
-    async push(bytes,fragment=false){
+    async push(bytes,fragment=false,waitForTimer=true){
       if(fragment)for(const b of bytes)incoming.enqueue(Uint8Array.of(b));
       else incoming.enqueue(Uint8Array.from(bytes));
       await settle();
-      await new Promise(resolve=>setTimeout(resolve,24));
+      if(waitForTimer)await new Promise(resolve=>setTimeout(resolve,24));
     },
     async advanceTo(time){
       assert.equal(mockClock,true,'advancing time requires a mocked clock');
@@ -1114,18 +1114,26 @@ test('CH340 24000 only: serial UI, COM5 samples, ESPHome writes, combined readba
  assert.equal(app.element('protocol-mode').value,'fujitsu');
  async function send(bytes,data=sample24(bytes)){
    const n=app.writes.length;
-   await app.push(data,true);await new Promise(resolve=>setTimeout(resolve,25));
+   await app.push(data,true,false);
    assert.equal(app.writes.length,n+1,hex(bytes));
    assert.deepEqual(app.writes[n],[...encode24(expected.handle(bytes).responses[0])]);
  }
- for(const [i,row] of table.entries())await send(Uint8Array.from(row.request),Buffer.from(raw[i],'hex'));
+ for(const [i,row] of table.entries()){
+   await send(Uint8Array.from(row.request),Buffer.from(raw[i],'hex'));
+   if(i===2){
+     await send(writeFujitsu([[0x1000,1]]),Buffer.from('fefefefefefefefefefece0e0e','hex'));
+     await send(readFujitsu([0x1000]),Buffer.from('f0fefefe3efefefe0ece00','hex'));
+     assert.match(app.element('handshake-evidence').textContent,/寫入 1 筆，收到回讀 1 筆/);
+     assert.equal(Number(app.element('value-4096').value),1);
+   }
+ }
  assert.match(app.element('handshake-state').textContent,/可測試控制/);
- await send(writeFujitsu([[0x1000,1]]));
+ await send(writeFujitsu([[0x1000,0]]));
  await send(writeFujitsu([[0x1002,245]]));
  await send(readFujitsu([0x1000,0x1002]));
- assert.match(app.element('handshake-evidence').textContent,/寫入 2 筆，收到回讀 1 筆/);
+ assert.match(app.element('handshake-evidence').textContent,/寫入 3 筆，收到回讀 2 筆/);
  await app.push([0,1,2,3]);await new Promise(resolve=>setTimeout(resolve,25));
- assert.equal(app.writes.length,8);assert.equal(app.opens.length,1);
+ assert.equal(app.writes.length,10);assert.equal(app.opens.length,1);
  await app.fire('disconnect');assert.equal(app.element('rw-connect').hidden,false);
  assert.equal(app.element('baud').value,'19200');assert.equal(app.element('parity').value,'even');
 });

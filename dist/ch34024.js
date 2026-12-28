@@ -1,6 +1,6 @@
 // Experimental CH340 capture of a known, inverted TFSXW1 command set.
 // Adapter UART is 24000 8N1. Never treat the samples as a verified checksum.
-import {FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.5.5';
+import {FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.5.6';
 
 // Detect falling edges, then take the eight UART sample centers. Timings are
 // integer half-ticks of the 24 kbaud clock. ESP symbol = 5, CH340 symbol = 2.
@@ -67,14 +67,33 @@ for(const [id,options] of values) {
   add('Verify',readFujitsu([id]),'',[id]);
 }
 for(const [swing,position] of [[0x1011,0x1010],[0x1023,0x1022]]) {
-  for(let v=1;v<=6;v++)add('Write',writeFujitsu([[swing,0],[position,v]]),'',[swing,position]);
+  for(const v of [1,2,3,4,5,6,0x20])add('Write',writeFujitsu([[swing,0],[position,v]]),'',[swing,position]);
   add('Verify',readFujitsu([swing,position]),'',[swing,position]);
 }
 
+// Only finish an unambiguous complete signature. A split USB transfer can
+// end at any byte, including inside the checksum samples.
+const prefixes=new Set();
+for(const signature of known.keys()){
+  for(let i=signature.indexOf(',');i>=0;i=signature.indexOf(',',i+1))prefixes.add(signature.slice(0,i));
+}
 export class Direct24 {
   constructor(){this.reset();}
   reset(){
-    this.stage=0;this.family='';this.pending=[];this.writes=0;this.verifies=0;
+    this.stage=0;this.family='';this.pending=[];this.retry=[];this.writes=0;this.verifies=0;
+  }
+  get expected(){return this.pending.length?this.pending:this.retry;}
+  // Web Serial delivers data even when browser timers are throttled. Do
+  // not wait for a silence timer after a complete, known request.
+  complete(raw){
+    const signature=key(raw);
+    if(prefixes.has(signature))return false;
+    if(this.expected.length>1){
+      const check=key(sample24(readFujitsu(this.expected)));
+      if(check.startsWith(signature+','))return false;
+      if(check===signature)return true;
+    }
+    return known.has(signature);
   }
   match(raw) {
     if(!raw?.length||raw.length>256)return null;
@@ -82,11 +101,11 @@ export class Direct24 {
     let row=known.get(signature);
     if(row===null)return null;
     // ESPHome combines consecutive writes into one ordered readback.
-    if(this.pending.length>1) {
-      const check=readFujitsu(this.pending);
+    if(this.expected.length>1) {
+      const check=readFujitsu(this.expected);
       if(key(sample24(check))===signature) {
         if(row && key(row.bytes)!==key(check))return null;
-        row={name:'Verify',bytes:check,addresses:this.pending.slice()};
+        row={name:'Verify',bytes:check,addresses:this.expected.slice()};
       }
     }
     if(!row)return null;
@@ -101,15 +120,21 @@ export class Direct24 {
       if(index<0||index>this.stage-2)return null;
       this.family=row.family;
       this.stage=Math.max(this.stage,3+index);
+      this.retry=[];
       if(['A','B','C'].includes(row.name))this.pending=[];
     }else{
-      if(!this.ready)return null;
+      // martinhladil enters POLL immediately after CAP. Pending controls
+      // and their readback take priority over its first A poll.
+      if(!this.ready && !(this.family==='ESPHome'&&this.stage===3))return null;
       if(row.name==='Write'){
+        this.retry=[];
         for(const id of row.addresses)if(!this.pending.includes(id))this.pending.push(id);
         this.writes++;
       }else{
-        if(key(this.pending)!==key(row.addresses))return null;
-        this.pending=[];this.verifies++;
+        if(key(this.expected)!==key(row.addresses))return null;
+        if(this.pending.length){
+          this.retry=this.pending;this.pending=[];this.verifies++;
+        }
       }
     }
     return {...row,bytes:row.bytes.slice()};
@@ -119,17 +144,23 @@ export class Direct24 {
 
 // Reject oversized bursts in full, even when the prefix was valid.
 export class Burst24 {
-  constructor(onBurst){this.onBurst=onBurst;this.reset();}
-  reset(){clearTimeout(this.timer);this.pending=[];this.invalid=false;}
+  constructor(onBurst,complete=()=>false){this.onBurst=onBurst;this.complete=complete;this.reset();}
+  reset(){clearTimeout(this.timer);this.pending=[];this.invalid=false;this.last=null;}
   accept(bytes){
+    if(!bytes?.length)return;
+    const now=performance.now();
+    // A delayed timer must never combine a stale fragment with a new poll.
+    if(this.last!==null&&now-this.last>=28)this.finish(true);
+    this.last=now;
     clearTimeout(this.timer);
     if(this.pending.length+bytes.length>256)this.invalid=true;
     if(!this.invalid)this.pending.push(...bytes);
-    this.timer=setTimeout(()=>this.finish(),28);
+    if(!this.invalid&&this.complete(this.pending)){this.finish();return;}
+    this.timer=setTimeout(()=>this.finish(true),28);
   }
-  finish(){
+  finish(incomplete=false){
     const raw=Uint8Array.from(this.pending),bad=this.invalid;
     this.reset();
-    if(raw.length||bad)this.onBurst(raw,bad);
+    if(raw.length||bad)this.onBurst(raw,bad||incomplete);
   }
 }

@@ -1,5 +1,5 @@
 // Fujitsu UTY-TFSXW1, appliance side. Protocol references and assumptions: docs/fujitsu.md.
-import {hex,hexWord} from './protocol.js?v=1.5.5';
+import {hex,hexWord} from './protocol.js?v=1.5.6';
 
 export const FUJITSU_GROUPS={
   init1:[0x0001,0x0101],
@@ -147,6 +147,12 @@ export class FujitsuEngine{
         const id=be(bytes,i),raw=be(bytes,i+2),s=this.service(id);
         if(!s?.enabled||!s.writable)return reject(addrText(id)+' 不支援寫入');
         if(proposed.has(id))return reject('重複的寫入位址 '+addrText(id));
+        // ESPHome's vane selector emits [swing off, position Swing].
+        // Preserve the last fixed position for when the swing stops.
+        if(raw===0x20&&(id===0x1010||id===0x1022)&&i===9&&bytes[4]===8&&proposed.get(id+1)===0){
+          proposed.set(id+1,1);
+          continue;
+        }
         const error=validateFujitsuValue(s,raw);
         if(error)return reject(error);
         proposed.set(id,raw);
@@ -164,6 +170,7 @@ export class FujitsuEngine{
 }
 
 function describeRegister(id,v){
+  if((id===0x1010||id===0x1022)&&v===0x20)return [fieldsById.get(id).name,'擺動'];
   const s=fieldsById.get(id);
   if(s)return [s.name,displayFujitsuValue(s,v)];
   if(caps.has(id)){

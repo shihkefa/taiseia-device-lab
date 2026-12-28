@@ -113,7 +113,12 @@ async function appHarness(context,{holdOpen=false,mockClock=false}={}) {
     get requestCount(){return requestCount;},
     get closeCount(){return closeCount;},
     connect(){const pending=fire('connect');connections.push(pending);return pending;},
-    async push(bytes){incoming.enqueue(Uint8Array.from(bytes));await settle();},
+    async push(bytes,fragment=false){
+      if(fragment)for(const b of bytes)incoming.enqueue(Uint8Array.of(b));
+      else incoming.enqueue(Uint8Array.from(bytes));
+      await settle();
+      await new Promise(resolve=>setTimeout(resolve,24));
+    },
     async advanceTo(time){
       assert.equal(mockClock,true,'advancing time requires a mocked clock');
       assert(time>=now,'the monotonic clock cannot move backwards');
@@ -322,7 +327,10 @@ test('the first physical S21 chunk is unknown until decoded and needs a physical
     const connecting=app.connect();
     app.request.resolve(app.port);
     await connecting;
-    await app.push([0x02,0x46,0x31,0x77,0x03]);
+    await app.push([0x02,0x46,0x31,0x77,0x03]);await settle();
+    assert.equal(app.opens.at(-1).options.baudRate,2400);
+    assert.equal(app.opens.at(-1).options.parity,'even');
+    assert.equal(app.opens.at(-1).options.stopBits,2);
     const state=await app.inspect();
     const raw=state.records.find(record=>record.direction==='RX'&&record.kind==='chunk');
     const parsed=state.records.find(record=>record.direction==='RX'&&record.kind==='frame');
@@ -414,7 +422,7 @@ test('automatic UART scanning times out at sixty seconds and never reopens after
     await app.advanceTo(59999);
     assert.match(app.element('scan-status').textContent,/偵測中/);
     await app.advanceTo(60000);
-    assert.match(app.element('notice').textContent,/60 秒內尚未收到有效命令/);
+    assert.match(app.element('notice').textContent,/60 秒內未鎖定協議/);
     assert.doesNotMatch(app.element('scan-status').textContent,/偵測中/);
     assert.equal(app.element('detected-protocol').textContent,'尚未偵測');
     assert.equal(app.element('handshake-state').textContent,'等待命令');
@@ -703,3 +711,240 @@ test('misaligned Gree candidate aligns TX, expires and resumes scanning without 
     assert.equal(app.opens.at(-1).options.baudRate,9600);
     assert.equal(app.opens.at(-1).options.parity,'none');
   });
+
+const s21F1=[0x02,0x46,0x31,0x77,0x03];
+const registerTai=frame(0,0,65535);
+async function openAuto(context,select){
+  const app=await appHarness(context,{mockClock:true});
+  if(select!==undefined){
+    app.element('device-type').value=String(select);app.fire('device-type','change');
+  }
+  const connecting=app.connect();app.request.resolve(app.port);await connecting;
+  return app;
+}
+
+test('S21 frame crossing a scan boundary completes at 2400 8E2 without a reopen',async context=>{
+  const app=await openAuto(context);
+  await app.advanceTo(4000);await app.advanceTo(7995);
+  await app.push(s21F1.slice(0,2));await app.advanceTo(8000);
+  assert.equal(app.opens.length,2);
+  await app.push(s21F1.slice(2));await app.push([6]);
+  assert.equal((await app.inspect()).discovery.stage,'confirmed');
+  assert.equal(app.opens.length,2);assert.equal(app.writes.length,1);
+});
+
+test('continued partial headers at a scan boundary cannot hold the UART indefinitely',async context=>{
+  const app=await openAuto(context);
+  await app.advanceTo(3995);await app.push([6]);await app.advanceTo(4000);
+  assert.equal(app.opens.length,1);
+  for(const t of [4100,4200,4300]){await app.push([6]);await app.advanceTo(t);}
+  assert.equal(app.opens.length,2);
+  assert.equal(app.writes.length,0);
+});
+
+test('an echoed S21 ACK plus G1 must not be accepted as a controller acknowledgement',async context=>{
+  const app=await openAuto(context,'s21');
+  await app.advanceTo(100);await app.push(s21F1);
+  assert.equal(app.writes.length,1);await app.push(app.writes[0]);
+  assert.equal((await app.inspect()).discovery.confirmedAt,null);
+  assert.equal(app.writes.length,1);
+  const echo=await app.inspect();
+  assert.equal(echo.counts.error,0);assert.ok(echo.records.some(r=>r.echo===true));
+  await app.push([6]);assert.equal((await app.inspect()).discovery.stage,'confirmed');
+});
+
+test('TaiSEIA detected during an S21 slot corrects TX and requires a successful addressed reply',async context=>{
+  const app=await openAuto(context);
+  await app.advanceTo(4000);await app.push(registerTai);await settle();
+  assert.equal(app.opens.at(-1).options.baudRate,9600);
+  assert.equal(app.opens.at(-1).options.parity,'none');assert.equal(app.opens.at(-1).options.stopBits,1);
+  assert.equal(app.writes.length,1);
+  await app.push(frame(1,126,65535));
+  assert.equal((await app.inspect()).discovery.confirmedAt,null,'unsupported service is not a handshake');
+  app.element('auto-reply').checked=false;app.fire('auto-reply','change');
+  await app.push(frame(1,0,65535));
+  assert.equal((await app.inspect()).discovery.confirmedAt,null,'no reply, no handshake');
+  app.element('auto-reply').checked=true;app.fire('auto-reply','change');
+  await app.push(frame(1,0,65535));
+  assert.equal((await app.inspect()).discovery.stage,'established');
+});
+
+test('a manually refused TaiSEIA SA cannot hold the scanner or force an unwanted UART change',async context=>{
+  const app=await appHarness(context,{mockClock:true});
+  app.element('auto-device').checked=false;app.fire('auto-device','change');
+  const pending=app.connect();app.request.resolve(app.port);await pending;
+  await app.push(frame(4,0,65535));
+  assert.equal((await app.inspect()).discovery.protocol,null);
+  await app.advanceTo(4000);await app.push(frame(4,0,65535));
+  assert.equal(app.writes.length,0);assert.equal(app.opens.length,2);
+  await app.push(s21F1);await app.push([6]);
+  assert.equal((await app.inspect()).discovery.stage,'confirmed');
+});
+
+test('an expired Gree candidate restores selected device and wraps the original slot order',async context=>{
+  const app=await openAuto(context,4);
+  for(let t=4000;t<=20000;t+=4000)await app.advanceTo(t);
+  await app.push(greeDemo()[0]);assert.equal((await app.inspect()).device.saId,'gree');
+  await app.advanceTo(30001);
+  const state=await app.inspect();
+  assert.equal(state.device.saId,4);assert.equal(state.discovery.deviceId,4);
+  assert.equal(app.opens.at(-1).options.baudRate,9600);assert.equal(app.opens.at(-1).options.parity,'none');
+  assert.equal(app.element('gree-settings').hidden,true);
+  await app.push(registerTai);await app.push(frame(4,0,65535));
+  assert.equal((await app.inspect()).discovery.stage,'established');
+});
+
+test('a provisional profile is discarded on rescan or disconnect, a confirmed one is retained',async context=>{
+  const app=await openAuto(context,'cn105');
+  const [, ,q1,q2]=mideaDemo();
+  await app.push(q1);await settle();assert.equal((await app.inspect()).device.saId,'midea');
+  await app.fire('rescan');assert.equal((await app.inspect()).device.saId,'cn105');
+  assert.equal(app.opens.at(-1).options.baudRate,2400);
+  await app.push(q1);await settle();await app.fire('disconnect');
+  assert.equal((await app.inspect()).device.saId,'cn105');
+  await app.connect();await app.push(q1);await settle();await app.push(q2);
+  assert.equal((await app.inspect()).discovery.stage,'established');
+  await app.fire('disconnect');assert.equal((await app.inspect()).device.saId,'midea');
+});
+
+test('manual UART parameters survive a valid S21 request under automatic protocol selection',async context=>{
+  const app=await appHarness(context,{mockClock:true});
+  app.element('serial-mode').value='manual';app.fire('serial-mode','change');
+  app.element('baud').value='19200';
+  const pending=app.connect();app.request.resolve(app.port);await pending;
+  await app.push(s21F1);await app.push([6]);
+  assert.equal(app.writes.length,1);assert.equal(app.opens.length,1);
+  assert.equal(app.opens[0].options.baudRate,19200);
+  assert.equal((await app.inspect()).discovery.stage,'confirmed');
+});
+
+test('candidate timeout cancels stale Midea responses even if the same family returns',async context=>{
+  const app=await appHarness(context,{mockClock:true});
+  app.element('device-type').value='midea';app.fire('device-type','change');
+  app.element('serial-mode').value='manual';app.fire('serial-mode','change');
+  const pending=app.connect();app.request.resolve(app.port);await pending;
+  app.element('midea-delay').value='1000';app.fire('midea-apply');
+  await app.push(mideaDemo()[2]);await app.push(mideaDemo()[3]);
+  await app.advanceTo(10001);
+  assert.equal(app.opens.length,1);
+  app.element('midea-delay').value='0';app.fire('midea-apply');
+  await app.push(mideaDemo()[2]);
+  assert.equal((await app.inspect()).discovery.stage,'responding');
+  assert.equal(app.writes.length,1);
+});
+
+test('a single read with a new brand after a confirmed Midea pair cannot move the UART',async context=>{
+  const app=await openAuto(context);
+  const [, ,first,second]=mideaDemo();
+  await app.push(first);await app.push(second);
+  assert.equal((await app.inspect()).discovery.stage,'established');
+  await app.push([...first,...s21F1,...connectCN105()]);await settle();
+  assert.equal(app.opens.length,1);assert.equal((await app.inspect()).discovery.protocol,'midea');
+  assert.equal(app.writes.length,3);assert.ok(app.writes.every(r=>r[10]===0xc0));
+});
+
+test('fixed TaiSEIA target selection is preserved when a non-Tai profile was displayed first',async context=>{
+  const app=await appHarness(context,{mockClock:true});
+  for(const id of ['4','midea']){
+    app.element('device-type').value=id;app.fire('device-type','change');
+  }
+  app.element('auto-device').checked=false;app.fire('auto-device','change');
+  const pending=app.connect();app.request.resolve(app.port);await pending;
+  await app.push(frame(1,0,65535));assert.equal(app.writes.length,0);
+  await app.push(registerTai);await app.push(frame(4,0,65535));
+  assert.equal(app.writes.length,2);assert.equal((await app.inspect()).device.saId,4);
+  assert.equal((await app.inspect()).discovery.stage,'established');
+});
+
+test('queued Midea B5 and status replies remain ordered after the second successful exchange',async context=>{
+  const app=await openAuto(context,'midea');
+  const [b1,b2,q1,q2]=mideaDemo();
+  await app.push([...b1,...q1,...q2,...b2]);await settle();
+  assert.deepEqual(app.writes.map(r=>r[10]),[0xb5,0xc0,0xc0,0xb5]);
+  assert.equal((await app.inspect()).discovery.stage,'established');
+});
+
+for(const [protocol,start,follow] of [
+  ['taiseia',registerTai,frame(4,0,65535)],
+  ['fujitsu',initFujitsu(1),initFujitsu(2)]
+]){
+  test('a pending Midea response yields to '+protocol+' on the shared 8N1 port without leaking a reply',async context=>{
+    const app=await openAuto(context,4);
+    // The controller changes family after B5, before a delayed C0 is due.
+    await app.push(mideaDemo()[0]);assert.equal(app.writes[0][10],0xb5);
+    assert.equal((await app.inspect()).discovery.candidate,true);
+    app.element('midea-delay').value='1500';app.fire('midea-apply');
+    await app.push(mideaDemo()[2]);await app.push(start);await settle();
+    assert.equal(app.writes.length,2);assert.notEqual(app.writes[1][0],0xaa);
+    await app.push(follow);
+    const state=await app.inspect();
+    assert.equal(state.discovery.stage,'established');assert.equal(state.discovery.protocol,protocol);
+    assert.equal(state.device.saId,protocol==='taiseia'?4:'fujitsu');
+    assert.equal(app.opens.length,1);assert.equal(app.writes.length,3);
+  });
+}
+
+test('a Gree candidate superseded by S21 keeps the aligned UART after acknowledgement',async context=>{
+  const app=await openAuto(context,'gree');
+  await app.push(greeDemo()[0]);assert.equal((await app.inspect()).discovery.candidate,true);
+  await app.push(s21F1);await settle();await app.push([6]);
+  await app.advanceTo(11000);
+  assert.equal((await app.inspect()).discovery.stage,'confirmed');
+  assert.equal(app.opens.length,2);assert.equal(app.opens.at(-1).options.baudRate,2400);
+  assert.equal(app.opens.at(-1).options.stopBits,2);
+  assert.equal(app.writes.length,2);
+  await app.fire('disconnect');assert.equal((await app.inspect()).device.saId,'s21');
+});
+
+test('USB byte fragments cannot turn a truncated Gree write into a false candidate',async context=>{
+  const app=await openAuto(context,4);
+  const gree=greeDemo()[2];
+  assert.equal(gree.at(-1),registerTai[0]);
+  await app.push([...gree.slice(0,-1),...registerTai],true);
+  await app.push(frame(4,0,65535),true);
+  const result=await app.inspect();
+  assert.equal(result.discovery.protocol,'taiseia');
+  assert.equal(result.device.saId,4);
+  assert.equal(result.discovery.stage,'established');
+  assert.equal(app.writes.length,2);
+  assert.equal(app.opens.length,1);
+});
+
+test('USB discovery recovers a complete target inside an unfinished CN105 query',async context=>{
+  const app=await openAuto(context,4);
+  await app.push([...queryCN105(2).slice(0,5),...registerTai],true);
+  await app.advanceTo(100);
+  await app.push(frame(4,0,65535));
+  const result=await app.inspect();
+  assert.equal(result.discovery.stage,'established');
+  assert.equal(result.device.saId,4);
+  assert.equal(app.writes.length,2);
+});
+
+test('a different family crossing the tentative expiry boundary is preserved',async context=>{
+  const app=await openAuto(context,4);
+  await app.push(mideaDemo()[2]);
+  await app.advanceTo(9995);
+  await app.push(registerTai.slice(0,3));
+  await app.advanceTo(10000);
+  await app.push(registerTai.slice(3));
+  await app.push(frame(4,0,65535));
+  const state=await app.inspect();
+  assert.equal(state.discovery.protocol,'taiseia');
+  assert.equal(state.discovery.stage,'established');
+});
+
+for(const profile of PROFILES){
+  test('serial registration and addressing for TaiSEIA SA '+profile.saId,async context=>{
+    const app=await openAuto(context,profile.saId);
+    await app.push([6,...registerTai],true);
+    assert.equal(app.writes[0][7],profile.saId);
+    assert.equal((await app.inspect()).discovery.stage,'identity-sent');
+    await app.push(frame(profile.saId,0,65535));
+    const state=await app.inspect();
+    assert.equal(state.discovery.protocol,'taiseia');
+    assert.equal(state.device.saId,profile.saId);
+    assert.equal(state.discovery.stage,'established');
+    assert.equal(app.writes.length,2);
+  });
+}

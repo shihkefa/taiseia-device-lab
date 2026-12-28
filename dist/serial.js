@@ -59,16 +59,23 @@ export class SerialTransport {
       if(s.active){this.onError(Error('串口讀取已結束'));queueMicrotask(()=>{if(this.session===s)void this.disconnect();});}
     }
   }
-  send(bytes,delay=0,onSent=()=>{}) {
+  send(bytes,delay=0,onSent=()=>{},signal) {
     const s=this.session;if(!s?.active)return Promise.reject(Error('尚未連接串口'));
     const copy=Uint8Array.from(bytes);
     const task=s.queue.then(async()=>{
-      if(!s.active||this.session!==s)return false;
+      if(!s.active||this.session!==s||signal?.aborted)return false;
       if(delay>0)await new Promise(resolve=>{
-        const timer=setTimeout(()=>{s.cancelDelay=null;resolve();},delay);
-        s.cancelDelay=()=>{clearTimeout(timer);s.cancelDelay=null;resolve();};
+        // A candidate can be superseded without closing a shared UART slot.
+        // Cancel its delay immediately so the next family need not wait.
+        const finish=()=>{
+          clearTimeout(timer);signal?.removeEventListener('abort',finish);
+          s.cancelDelay=null;resolve();
+        };
+        const timer=setTimeout(finish,delay);
+        s.cancelDelay=finish;
+        signal?.addEventListener('abort',finish,{once:true});
       });
-      if(!s.active||this.session!==s)return false;
+      if(!s.active||this.session!==s||signal?.aborted)return false;
       await s.writer.write(copy);
       if(s.active&&this.session===s)onSent(copy);
       return s.active&&this.session===s;

@@ -1,5 +1,5 @@
 // Appliance side of the Midea AC UART subset. See docs/midea.md for wire vectors.
-import {hex,hexWord} from './protocol.js?v=1.5.0';
+import {hex,hexWord} from './protocol.js?v=1.5.1';
 
 const bool={0:'關閉',1:'開啟'};
 const service=(id,name,command,raw,min,max,options={})=>({
@@ -89,7 +89,24 @@ function requestKind(b){
   if([21,23].includes(d.length)&&prefix(d,0x41,0x21,1,0x44))return 'energy';
   return null;
 }
-export const isMideaRequest=b=>checkMidea(b)&&requestKind(b)!==null;
+// A valid CRC identifies a frame, but a 40 command must also describe a
+// supported state before discovery can reserve the shared 9600 8N1 slot.
+function validateWrite(d,portable,values){
+  if(portable&&!(d[1]&2))return 'PortaSplit 缺少控制來源位元';
+  for(const [id,raw] of values){
+    const error=validateMideaValue(MIDEA_PROFILE.services[id],raw);
+    if(error)return error;
+    if(id===4&&portable&&![0,12].includes(raw))return 'PortaSplit 僅模擬上下擺風';
+  }
+  return null;
+}
+export function isMideaRequest(b){
+  if(!checkMidea(b))return false;
+  const kind=requestKind(b);
+  if(kind!=='write')return kind!==null;
+  const d=body(b),portable=b[3]===0;
+  return !validateWrite(d,portable,decodeState(d,portable));
+}
 function parseCaps(d){
   const entries=[];
   let at=2;
@@ -163,8 +180,8 @@ export class MideaEngine{
   service(id){return this.services.find(s=>s.id===id);}
   handle(b){
     const reject=why=>({accepted:false,responses:[],changes:[],reason:'美的 · '+why});
-    if(!isMideaRequest(b))return reject('請求格式、資料 CRC 或外層校驗不符');
-    const p=this.profile,portable=b[3]===0,kind=requestKind(b);
+    const p=this.profile,portable=b[3]===0,kind=checkMidea(b)?requestKind(b):null;
+    if(!kind)return reject('請求格式、資料 CRC 或外層校驗不符');
     if(p.syncMode==='standard'&&portable||p.syncMode==='portasplit'&&!portable)return reject('請求 SYNC 與設定不符');
     let reply;
     const changes=[];
@@ -176,12 +193,10 @@ export class MideaEngine{
       reply=energy(this.service(11).raw);
     }else{
       if(kind==='write'){
-        const d=body(b);
-        if(portable&&!(d[1]&2))return reject('PortaSplit 缺少控制來源位元');
-        for(const [id,after] of decodeState(d,portable)){
-          const s=this.service(id),error=validateMideaValue(s,after);
-          if(error)return reject(error);
-          if(id===4&&portable&&![0,12].includes(after))return reject('PortaSplit 僅模擬上下擺風');
+        const d=body(b),values=decodeState(d,portable),error=validateWrite(d,portable,values);
+        if(error)return reject(error);
+        for(const [id,after] of values){
+          const s=this.service(id);
           if(after!==s.raw)changes.push({id,before:s.raw,after});
         }
         for(const {id,after} of changes)this.service(id).raw=after;
@@ -235,7 +250,8 @@ export function inspectMidea(input){
   add(3,1,'SYNC',b[3]===0?'00（回覆或零同步請求）':b[3]===(b[1]^0xac)?'LEN XOR AC':'未收錄');
   add(4,4,'保留位','保留原始值');add(8,1,'協議版本',b[8]);
   add(9,1,'類型',({2:'控制',3:'查詢'})[b[9]]??'未收錄');
-  const req=isMideaRequest(b),res=isMideaResponse(b),kind=req?requestKind(b):null;
+  // Passive analysis still shows rejected control fields and the reason.
+  const kind=valid?requestKind(b):null,req=kind!==null,res=isMideaResponse(b);
   if(!valid){
     summary+='封包無效';
     if(expectedCRC!==null&&actualCRC!==expectedCRC)warnings.push('資料 CRC-8 不符');
@@ -261,14 +277,16 @@ export function inspectMidea(input){
       add(14,4,'累計能耗原碼',digits);warnings.push('資料不是有效 BCD，未換算 kWh');
     }
   }else{
-    const port=req&&b[3]===0;
+    const port=req&&b[3]===0,values=decodeState(d,port);
+    const error=req&&validateWrite(d,port,values);
+    if(error)warnings.push(error);
     const offsets=[1,2,3,2,7,11,12,9,8,10,port?22:21,4,9],labels=[];
     summary+=req?'40 控制':'C0 狀態回覆';
-    for(const [id,raw] of decodeState(d,port)){
+    for(const [id,raw] of values){
       if(offsets[id]>=d.length)continue;
       const s=MIDEA_PROFILE.services[id];
       const val=displayMideaValue(s,raw);
-      if(validateMideaValue(s,raw)&&![5,6].includes(id))warnings.push(s.name+' 超出模擬範圍');
+      if(!req&&validateMideaValue(s,raw)&&![5,6].includes(id))warnings.push(s.name+' 超出模擬範圍');
       add(10+offsets[id],1,s.name,val);
       if(id<2||id===3)labels.push(val);
     }

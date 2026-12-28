@@ -1,6 +1,6 @@
 // Gree indoor-unit simulator. Absolute wire offsets include the two 7E bytes.
 // The maxrd / CS532AX differences and simulated defaults are in docs/gree.md.
-import {hex} from './protocol.js?v=1.5.0';
+import {hex} from './protocol.js?v=1.5.1';
 
 const VARIANTS={
   maxrd:{request:0x2f,report:0x2f,model:'GRJWB04-J / CS532AE'},

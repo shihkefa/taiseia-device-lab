@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {hex} from '../dist/protocol.js';
+import {hex,frame} from '../dist/protocol.js';
+import {DiscoveryParser,DiscoverySession} from '../dist/discovery.js';
+import {initFujitsu} from '../dist/fujitsu.js';
 import {MIDEA_PROFILE,MideaEngine,checkMidea,isMideaRequest,isMideaResponse,inspectMidea,
   displayMideaValue,validateMideaProfile,mideaQuick,mideaDemo,matchesMideaResponse,crcMidea} from '../dist/midea.js';
 
@@ -148,5 +150,42 @@ test('a CRC-correct status with invalid control fields cannot establish a Midea 
     const bad=status.slice();bad[i]=v;repair(bad);
     assert.ok(checkMidea(bad));assert.equal(matchesMideaResponse(read,bad),false);
     assert.ok(inspectMidea(bad).warnings.length);
+  }
+});
+
+test('Midea 40 field errors are visible in passive analysis without creating a discovery candidate',()=>{
+  const portable=mideaDemo(profile({syncMode:'portasplit'}))[4];
+  const engine=new MideaEngine(),before=structuredClone(engine.profile);
+  for(const [sample,offset,value,reason] of [
+    [set,12,0xe6,'運轉模式'],[set,13,0,'風速'],[set,17,0x36,'擺風'],
+    [set,12,0x4f,'目標溫度'],[set,28,0x1f,'目標溫度'],
+    [portable,11,1,'控制來源'],[portable,17,0x33,'上下擺風']
+  ]){
+    const b=sample.slice();b[offset]=value;repair(b);
+    assert.ok(checkMidea(b));
+    assert.equal(isMideaRequest(b),false);
+    assert.equal(matchesMideaResponse(b,setReply),false);
+    const reply=engine.handle(b);
+    assert.equal(reply.accepted,false);assert.deepEqual(reply.responses,[]);
+    assert.ok(reply.reason.includes(reason));assert.deepEqual(engine.profile,before);
+    const detail=inspectMidea(b);
+    assert.ok(detail.checksum.valid);assert.match(detail.summary,/40 控制/);
+    assert.ok(detail.warnings.some(x=>x.includes(reason)));
+    assert.ok(detail.fields.some(f=>f.offset===offset&&f.raw===hex([value])));
+    const parser=new DiscoveryParser(),session=new DiscoverySession({parser});
+    parser.push(b,0);
+    assert.equal(parser.protocol,'auto');assert.equal(session.observe('midea',b,0).accepted,false);
+    assert.equal(session.candidate,false);assert.equal(session.protocol,null);
+  }
+});
+test('rejected Midea controls leave the shared UART available for TaiSEIA, Fujitsu or a subsequent valid Midea request',()=>{
+  const b=set.slice();b[13]=0;repair(b);
+  for(const [family,q] of [['taiseia',frame(0,0,65535)],['fujitsu',initFujitsu(1)],['midea',read]]){
+    for(let i=0;i<=q.length;i++){
+      const parser=new DiscoveryParser();
+      const events=[...parser.push([...b,...q.slice(0,i)],0),...parser.push(q.slice(i),1)];
+      assert.equal(parser.protocol,family);
+      assert.deepEqual(events.filter(x=>x.type==='frame'&&x.protocol===family).at(-1)?.bytes,q);
+    }
   }
 });

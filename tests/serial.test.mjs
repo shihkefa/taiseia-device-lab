@@ -6,3 +6,15 @@ test('a read resolving during disconnect is not delivered to the device engine',
 test('writer queue preserves order and binary reader forwards chunks',async()=>{const f=fake(),seen=[],t=new SerialTransport({onData:b=>seen.push(Array.from(b))});await t.connect({baudRate:9600},f.api);f.push([6,0]);await Promise.all([t.send([1]),t.send([2]),t.send([3])]);assert.deepEqual(f.writes,[[1],[2],[3]]);assert.deepEqual(seen,[[6,0]]);await t.disconnect();assert.equal(t.connected,false);});
 test('disconnect cancels delayed replies and old session never writes to new port',async()=>{const f=fake(),t=new SerialTransport();await t.connect({},f.api);const pending=t.send([7],1000);await Promise.resolve();await t.disconnect();assert.equal(await pending,false);assert.deepEqual(f.writes,[]);const f2=fake();await t.connect({},f2.api);await t.send([9]);assert.deepEqual(f2.writes,[[9]]);await t.disconnect();});
 test('double connection is rejected and sending while disconnected fails',async()=>{const t=new SerialTransport(),f=fake();await assert.rejects(t.send([1]));await t.connect({},f.api);await assert.rejects(t.connect({},f.api));await t.disconnect();});
+
+test('abandoning a candidate cancels its whole delayed queue without closing a shared UART', {timeout:1200}, async()=>{
+  const f=fake(),t=new SerialTransport(),candidate=new AbortController(),callbacks=[];
+  await t.connect({baudRate:9600},f.api);
+  const stale=t.send([1],5000,()=>callbacks.push(1),candidate.signal);
+  const queued=t.send([2],5000,()=>callbacks.push(2),candidate.signal);
+  const current=t.send([3],0,()=>callbacks.push(3));
+  await Promise.resolve();candidate.abort();
+  assert.deepEqual(await Promise.all([stale,queued,current]),[false,false,true]);
+  assert.deepEqual(callbacks,[3]);assert.deepEqual(f.writes,[[3]]);
+  assert.equal(t.connected,true);await t.disconnect();
+});

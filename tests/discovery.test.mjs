@@ -18,7 +18,8 @@ test('TaiSEIA Service FF error replies are not controller requests',()=>{
 });
 test('traffic targeting another SA cannot refresh the accepted activity clock',()=>{
   const session=new DiscoverySession({deviceId:4});session.observe('taiseia',registration,100);
-  session.sent('taiseia',registration,frame(0,0,[]),200);session.observe('taiseia',target(4),300);
+  session.sent('taiseia',registration,frame(0,0,[1,0,0,0,4,0,0]),200);
+  const query=target(4);session.observe('taiseia',query,300);session.sent('taiseia',query,frame(4,0,1),310);
   assert.equal(session.stage,'established');assert.equal(session.observe('taiseia',target(1),30300).accepted,false);
   assert.equal(session.lastRx,300);
 });
@@ -142,7 +143,8 @@ test('a profile already declared by identity TX never follows a different target
   assert.equal(session.deviceId,4);
   assert.equal(session.stage,'identity-sent');
   assert.equal(session.confirmedAt,null);
-  assert.equal(session.observe('taiseia',target(4),40).accepted,true);
+  const query=target(4);assert.equal(session.observe('taiseia',query,40).accepted,true);
+  assert.equal(session.confirmedAt,null);session.sent('taiseia',query,frame(4,0,1),42);
   assert.equal(session.stage,'established');
 });
 
@@ -164,9 +166,12 @@ test('TaiSEIA requires completed identity TX followed by a matching target to es
   assert.equal(session.confirmedAt,null,'TX completion alone is insufficient');
   session.observe('taiseia',frame(0,8,65535),40);
   assert.equal(session.stage,'identity-sent','another common query carries no target evidence');
-  session.observe('taiseia',target(4),50);
+  const query=target(4);
+  session.observe('taiseia',query,50);
+  assert.equal(session.confirmedAt,null);
+  session.sent('taiseia',query,frame(4,0,1),51);
   assert.equal(session.stage,'established');
-  assert.equal(session.confirmedAt,50);
+  assert.equal(session.confirmedAt,51);
 });
 
 test('a target arriving outside the TaiSEIA identity window cannot establish',()=>{
@@ -309,4 +314,54 @@ test('a locked session rejects the other protocol until reset',()=>{
     assert.equal(session.observe(other,otherRequest,30).accepted,true);
     assert.equal(session.protocol,other);
   }
+});
+
+import {queryCN105,frameCN105} from '../dist/cn105.js';
+import {frameX50A} from '../dist/x50a.js';
+
+test('CRC-correct but invalid CN105/X50A requests do not select the UART',()=>{
+  for(const invalid of [queryCN105(0xfe),frameCN105(0x42,[2,...Array(15).fill(0xfe)]),frameX50A(0xcb,[0xff,0])]){
+    const parser=new DiscoveryParser();
+    parser.pushSerial(invalid,0);
+    parser.expire(16);
+    assert.equal(parser.protocol,'auto');
+    parser.pushSerial(F1,22);
+    parser.expire(38);
+    assert.equal(parser.protocol,'s21');
+  }
+});
+
+test('a new S21 poll invalidates pending ACK evidence and a delayed old write',()=>{
+  const s=new DiscoverySession(),next=frameS21('F1');
+  s.observe('s21',F1,1);
+  s.sent('s21',F1,G1,2);
+  s.observe('s21',next,3);
+  s.sent('s21',F1,G1,4);
+  assert.equal(s.control(ACK,5).matched,false);
+  s.sent('s21',next,G1,6);
+  assert.equal(s.control(ACK,7).matched,true);
+});
+
+test('an undelivered or unrelated TaiSEIA reply cannot complete a handshake',()=>{
+  const session=new DiscoverySession({deviceId:4}),req=target(4);
+  session.observe('taiseia',typeQuery,0);
+  session.sent('taiseia',typeQuery,frame(0,4,4),1);
+  session.observe('taiseia',req,2);
+  session.sent('taiseia',req,frame(4,255,1),3);
+  assert.equal(session.confirmedAt,null);
+  session.sent('taiseia',target(4),frame(4,0,1),4);
+  assert.equal(session.confirmedAt,null);
+});
+
+test('serial bursts expire, clear on reset and bypass buffering once identified',()=>{
+  const p=new DiscoveryParser();
+  assert.deepEqual(p.pushSerial(F1,0),[]);
+  assert.deepEqual(p.expire(15),[]);
+  assert.equal(p.expire(16)[0].protocol,'s21');
+  assert.equal(p.pushSerial(F1,20)[0].protocol,'s21');
+  p.reset();
+  p.pushSerial(registration,22);
+  p.reset('s21');
+  assert.deepEqual(p.flushSerial(),[]);
+  assert.equal(p.pushSerial(F1,23)[0].protocol,'s21');
 });

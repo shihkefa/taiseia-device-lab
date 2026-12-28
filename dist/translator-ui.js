@@ -1,8 +1,8 @@
-import {connectCN105,queryCN105,sampleSetCN105,CN105Engine} from './cn105.js?v=1.5.4';
-import {PROFILES} from './catalog.js?v=1.5.4';
-import {translateText,translateCapture,translationText} from './translator.js?v=1.5.4';
-import {taiTranslationSample,fujitsuTranslationSample,airTranslationSample} from './translator-samples.js?v=1.5.4';
-import {X50AEngine,connectX50A,queryX50A,sampleSetX50A,sampleFanX50A} from './x50a.js?v=1.5.4';
+import {connectCN105,queryCN105,sampleSetCN105,CN105Engine} from './cn105.js?v=1.5.5';
+import {PROFILES} from './catalog.js?v=1.5.5';
+import {translateText,translateCapture,translationText} from './translator.js?v=1.5.5';
+import {taiTranslationSample,fujitsuTranslationSample,airTranslationSample} from './translator-samples.js?v=1.5.5';
+import {X50AEngine,connectX50A,queryX50A,sampleSetX50A,sampleFanX50A} from './x50a.js?v=1.5.5';
 const $=id=>document.getElementById(id);
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SAMPLES={

@@ -1095,30 +1095,37 @@ for(const profile of PROFILES){
   });
 }
 
-test('CH340 experimental button: two ACKs, capability response, A/B, reject unknown, disconnect',async context=>{
+test('CH340 24000 only: serial UI, COM5 samples, ESPHome writes, combined readback, disconnect',async context=>{
  const app=await appHarness(context);
  app.element('protocol-mode').dispatchEvent=ev=>app.fire('protocol-mode',ev.type);
+ const {sample24,encode24}=await import('../dist/ch34024.js');
  const {makeTable}=await import('../dist/ch340.js');
- const {FujitsuEngine}=await import('../dist/fujitsu.js');
  const table=makeTable(new FujitsuEngine());
+ const raw=['fefefefefefefefefe0e30', 'fefefefefefefefefefece0ece00', 'f0fefefe3efecefef0cecef0ce3ecefe0ecefefececececece3ecece0ececefec0cecec0ce0e3e003000', 'f0fefefe3efefefefefefecefefe3efefe0efefecefefefe0e3efefe0efececef0fe0ef0ce003e00', 'f0fefefe3efecefefecefececefe3ecefefefecefefe3efefece3efefefefece3e3e3efe3e00fe30'];
+ const expected=new FujitsuEngine();
+ const html=await readFile(new URL('../dist/index.html',import.meta.url),'utf8');
+ assert(!html.includes('48000')&&!html.includes('id="direct-connect"'));
+ assert.match(html,/id="rw-connect"/);
  app.element('serial-mode').value='manual';
  app.element('baud').value='19200';
  app.element('parity').value='even';
- const pending=app.fire('direct-connect');app.request.resolve(app.port);await pending;
- assert.equal(app.opens.length,1);assert.equal(app.opens[0].options.baudRate,48000);
+ const pending=app.fire('rw-connect');app.request.resolve(app.port);await pending;
+ assert.equal(app.opens.length,1);assert.equal(app.opens[0].options.baudRate,24000);
  assert.equal(app.element('protocol-mode').value,'fujitsu');
- for(const [i,row] of table.entries()){
-   await app.push(Array.from(row.sig,x=>x==='F'?240:0),true);
-   await new Promise(resolve=>setTimeout(resolve,10));
-   assert.equal(app.writes.length,i+1,row.name);
-   assert.deepEqual(app.writes[i],row.wire);
+ async function send(bytes,data=sample24(bytes)){
+   const n=app.writes.length;
+   await app.push(data,true);await new Promise(resolve=>setTimeout(resolve,25));
+   assert.equal(app.writes.length,n+1,hex(bytes));
+   assert.deepEqual(app.writes[n],[...encode24(expected.handle(bytes).responses[0])]);
  }
- assert.match(app.element('handshake-state').textContent,/狀態輪詢/);
- await app.push([0,1,2,3]);await new Promise(resolve=>setTimeout(resolve,15));
- assert.equal(app.writes.length,5);assert.equal(app.opens.length,1);
- app.paint();
- assert.match(app.element('wire-counts').textContent,/讀取命令 × 3/);
- await app.fire('disconnect');assert.equal(app.element('direct-connect').hidden,false);
- assert.equal(app.element('baud').value,'19200');
- assert.equal(app.element('parity').value,'even');
+ for(const [i,row] of table.entries())await send(Uint8Array.from(row.request),Buffer.from(raw[i],'hex'));
+ assert.match(app.element('handshake-state').textContent,/可測試控制/);
+ await send(writeFujitsu([[0x1000,1]]));
+ await send(writeFujitsu([[0x1002,245]]));
+ await send(readFujitsu([0x1000,0x1002]));
+ assert.match(app.element('handshake-evidence').textContent,/寫入 2 筆，收到回讀 1 筆/);
+ await app.push([0,1,2,3]);await new Promise(resolve=>setTimeout(resolve,25));
+ assert.equal(app.writes.length,8);assert.equal(app.opens.length,1);
+ await app.fire('disconnect');assert.equal(app.element('rw-connect').hidden,false);
+ assert.equal(app.element('baud').value,'19200');assert.equal(app.element('parity').value,'even');
 });

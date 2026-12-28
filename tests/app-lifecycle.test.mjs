@@ -554,3 +554,57 @@ test('translating a D1 command while physically connected cannot write UART or c
     assert.deepEqual(after.counts,before.counts,'translation is not simulator RX/TX traffic');
     assert.deepEqual(after.records,before.records);
   });
+
+import {initFujitsu,readFujitsu,writeFujitsu,FUJITSU_PROFILE} from '../dist/fujitsu.js';
+
+test('Fujitsu workbench detects 8N1 automatically, replies, reads back and translates without injecting serial commands',
+  {timeout:4000,concurrency:false},async context=>{
+    const app=await appHarness(context);
+    const connecting=app.connect();app.request.resolve(app.port);await connecting;
+    const first=initFujitsu();
+    await app.push(first.slice(0,3));assert.equal(app.writes.length,0);
+    await app.push(first.slice(3));assert.equal(hex(app.writes[0]),'00 00 00 00 01 01 FF FD');
+    assert.equal(app.element('device-type').value,'fujitsu');
+    assert.equal(app.element('fujitsu-settings').hidden,false);
+    assert.equal(app.element('send-status').hidden,true);
+    assert.equal((await app.inspect()).discovery.stage,'identity-sent');
+    await app.push(initFujitsu(2));assert.equal(hex(app.writes[1]),'01 00 00 00 01 01 FF FC');
+    assert.equal((await app.inspect()).discovery.stage,'established');
+    assert.equal(app.opens.length,1,'shares the 9600/8N1 serial slot');
+    await app.push(writeFujitsu([[0x1000,1],[0x1002,245],[0x1003,11]]));
+    await app.push(readFujitsu([0x1000,0x1002,0x1003]));
+    assert.equal(hex(app.writes.at(-1).slice(5,-2)),'01 10 00 00 01 10 02 00 F5 10 03 00 0B');
+    assert.match(app.element('state-summary').innerHTML,/開機.*24.5 °C/);
+    const before=await app.inspect();app.fire('translation-sample-fujitsu');
+    assert.equal(Number(app.element('translator-total').textContent),20);
+    assert.equal(Number(app.element('translator-invalid').textContent),0);
+    assert.equal(app.writes.length,4);assert.deepEqual(await app.inspect(),before);
+  });
+
+test('Fujitsu offline workbench, temperature offset, sensor FFFF, feature import and switching families',
+  {timeout:3000,concurrency:false},async context=>{
+    const app=await appHarness(context),el=app.element;
+    el('protocol-mode').value='fujitsu';app.fire('protocol-mode','change');
+    assert.equal(el('baud').value,9600);assert.equal(el('parity').value,'none');
+    assert.equal(Number(el('value-4147').value),27);
+    el('value-4147').value='21.25';app.fire('value-4147','change');
+    el('value-8224').value='-3.75';app.fire('value-8224','change');
+    const raw=async id=>(await app.inspect()).device.services.find(s=>s.id===id).raw;
+    assert.equal(await raw(0x1033),7150);assert.equal(await raw(0x2020),4650);
+    el('unknown-4147').checked=true;app.fire('unknown-4147','change');
+    assert.equal(await raw(0x1033),65535);
+    app.fire('demo');
+    const demo=await app.inspect();
+    assert.equal(demo.counts.RX,10);assert.equal(demo.counts.TX,10);
+    assert.equal(demo.counts.error,0);assert.equal(demo.discovery.stage,'established');
+    assert.equal(app.writes.length,0);assert.equal(await raw(0x1002),245);
+    app.fire('reset-state');assert.equal(await raw(0x1002),260);
+    const profile=structuredClone(FUJITSU_PROFILE);
+    profile.services.find(s=>s.id===0x1023).enabled=false;
+    el('import-profile').files=[{size:8000,text:async()=>JSON.stringify(profile)}];
+    await app.fire('import-profile','change');
+    assert.doesNotMatch(el('device-fields').innerHTML,/左右擺風/);
+    assert.doesNotMatch(el('quick-commands').innerHTML,/左右擺風/);
+    el('protocol-mode').value='taiseia';app.fire('protocol-mode','change');
+    assert.equal(el('fujitsu-settings').hidden,true);assert.equal((await app.inspect()).device.saId,1);
+  });

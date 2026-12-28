@@ -1,15 +1,25 @@
 // Passive analysis only: never constructs a device engine or accesses a serial port.
-import {PROFILES} from './catalog.js?v=1.3.9';
-import {COMMON,hex,hexWord,xor,checkFrame,displayValue,signed,validateProfile} from './protocol.js?v=1.3.9';
-import {checkS21,checksumS21,S21_PROFILE,S21_COMMANDS,isCompatibleS21D4} from './s21.js?v=1.3.9';
-import {checkCN105,checksumCN105,inspectCN105} from './cn105.js?v=1.3.9';
-import {checkX50A,checksumX50A,inspectX50A} from './x50a.js?v=1.3.9';
+import {PROFILES} from './catalog.js?v=1.4.0';
+import {COMMON,hex,hexWord,xor,checkFrame,displayValue,signed,validateProfile} from './protocol.js?v=1.4.0';
+import {checkS21,checksumS21,S21_PROFILE,S21_COMMANDS,isCompatibleS21D4} from './s21.js?v=1.4.0';
+import {checkCN105,checksumCN105,inspectCN105} from './cn105.js?v=1.4.0';
+import {checkX50A,checksumX50A,inspectX50A} from './x50a.js?v=1.4.0';
+import {checkFujitsu,checksumFujitsu,inspectFujitsu,isFujitsuRequest,isFujitsuResponse} from './fujitsu.js?v=1.4.0';
 const names=new Map(PROFILES.map(p=>[p.saId,p.name]));
 const printable=bytes=>Array.from(bytes,b=>b>=32&&b<=126?String.fromCharCode(b):`\\x${b.toString(16).padStart(2,'0')}`).join('');
 const limits={bytes:65536,packets:2000,text:1000000};
 const normalizeDirection=d=>['RX','TX'].includes(d)?d:'auto';
 const s21Label=command=>command==='FC'?'型號代碼':S21_COMMANDS[command]||'原始／延伸命令';
 const plausibleS21=bytes=>bytes[1]>=65&&bytes[1]<=90&&(bytes.length===4||bytes[2]>=48&&bytes[2]<=122);
+const verifyFrame={fujitsu:checkFujitsu,x50a:checkX50A,cn105:checkCN105,s21:checkS21,taiseia:checkFrame};
+// TFSXW1 shares 02 with S21 and the FC restart notice with CN105.
+// Require the three reserved bytes and the complete length byte before guessing.
+function fujitsuLength(bytes,at=0){
+  if(at+5>bytes.length||bytes[at+1]||bytes[at+2]||bytes[at+3])return 0;
+  const cmd=bytes[at],n=bytes[at+4];
+  if(cmd===0xfc||cmd===0xfe)return n===1&&bytes[at+5]===2?8:0;
+  return cmd<=3&&n>0?n+7:0;
+}
 function getProfile(id,options){return options.profile?.saId===id?options.profile:PROFILES.find(p=>p.saId===id);}
 function selection(options){return Number(options.deviceId)>0?Number(options.deviceId):null;}
 function serviceValue(s,raw){if(!s)return `原始整數 ${raw} / 有號 ${signed(raw)}（縮放與單位未知）`;if(raw===65535)return '無資料（FFFF）';if(s.enum&&!Object.hasOwn(s.enum,String(raw)))return `未定義列舉值 ${raw}`;return displayValue(s,raw);}
@@ -17,14 +27,24 @@ function byteArray(input){if(!Array.isArray(input)&&!ArrayBuffer.isView(input))t
 export function decodePacket(input,options={}){
   const b=byteArray(input),direction=normalizeDirection(options.direction);
   let protocol=options.protocol||'auto';
+  if(protocol==='auto'&&fujitsuLength(b))protocol='fujitsu';
   if(protocol==='auto')protocol=b[0]===6&&b[1]>=128&&b.length>=6&&b[2]===b.length&&b[3]===1?'x50a':b[0]===0xfc&&b.length<=70?'cn105':b[0]===2&&b.length>=4?'s21':b.length>=4&&b[0]===b.length?'taiseia':'unknown';
-  if(!['s21','taiseia','cn105','x50a'].includes(protocol))protocol='unknown';
+  if(!['s21','taiseia','cn105','x50a','fujitsu'].includes(protocol))protocol='unknown';
   const p={protocol,bytes:b,hex:hex(b),direction,summary:'',device:null,deviceId:null,fields:[],warnings:[],checksum:null};
   const warn=message=>{if(!p.warnings.includes(message))p.warnings.push(message);};
   const field=(offset,length,label,value)=>{const data=b.slice(offset,Math.min(b.length,offset+length));if(data.length)p.fields.push({offset,length:data.length,label,raw:hex(data),value:String(value??'')});};
   if(protocol==='unknown'){
     p.summary=b.length===1&&[6,21].includes(b[0])?`可能是 S21 ${b[0]===6?'ACK':'NAK'}，也可能是 TaiSEIA 未完成的長度欄位`:'無法確定封包格式／殘包';
     warn('請補完整封包、前後收發資料，或手動指定協議。');field(0,b.length,'原始資料',printable(b));
+  }else if(protocol==='fujitsu'){
+    const detail=inspectFujitsu(b);
+    p.summary=detail.summary;p.fields=detail.fields;p.warnings.push(...detail.warnings);
+    p.device='富士通 TFSXW1 空調族';p.deviceId='fujitsu';
+    p.checksum={algorithm:'FFFF − SUM16 (BE)',valid:checkFujitsu(b),
+      expected:b.length>=7?checksumFujitsu(b.slice(0,-2)):null,
+      actual:b.length>=7?(b.at(-2)<<8)|b.at(-1):null};
+    if(direction==='RX'&&isFujitsuResponse(b)||direction==='TX'&&isFujitsuRequest(b))
+      warn('富士通命令角色與方向不符。RX 表示控制器送往設備，TX 表示設備回覆。');
   }else if(protocol==='x50a'){
     const detail=inspectX50A(b);p.summary=detail.summary;p.fields=detail.fields;p.warnings.push(...detail.warnings);p.device='Daikin X50A 空調族';p.deviceId='x50a';p.checksum={algorithm:'FF − SUM8',valid:checkX50A(b),expected:checksumX50A(b.slice(0,-1)),actual:b.at(-1)};
     if(direction==='RX'&&b[4]!==0||direction==='TX'&&b[4]===0)warn('X50A 角色與方向不符；RX=控制器→設備，TX=設備→控制器。');
@@ -198,19 +218,40 @@ function splitStream(bytes,options,context){
   function cnLength(at){return bytes[at]===0xfc&&at+5<=bytes.length&&bytes[at+4]<=64?bytes[at+4]+6:0;}
   function xLength(at){return bytes[at]===6&&(bytes[at+1]>=128||options.protocol==='x50a')&&at+3<=bytes.length&&bytes[at+2]>=6?bytes[at+2]:0;}
   function s21End(at){if(bytes[at]!==2)return -1;for(let i=at+3;i<Math.min(bytes.length,at+131);i++)if(bytes[i]===3)return i;return -1;}
-  function validStart(at){const x=xLength(at);if(allow('x50a')&&x&&checkX50A(bytes.slice(at,at+x)))return true;const cn=cnLength(at);if(allow('cn105')&&cn&&checkCN105(bytes.slice(at,at+cn)))return true;const n=bytes[at];if(allow('taiseia')&&n>=4&&at+n<=bytes.length&&checkFrame(bytes.slice(at,at+n)))return true;const end=s21End(at),candidate=bytes.slice(at,end+1);return allow('s21')&&end>=0&&end-at<131&&plausibleS21(candidate)&&checkS21(candidate);}
+  function validFujitsu(at){
+    if(!allow('fujitsu'))return false;
+    const f=fujitsuLength(bytes,at);
+    return f>0&&at+f<=bytes.length&&checkFujitsu(bytes.slice(at,at+f));
+  }
+  function validStart(at){
+    if(validFujitsu(at))return true;
+    const x=xLength(at);if(allow('x50a')&&x&&checkX50A(bytes.slice(at,at+x)))return true;
+    const cn=cnLength(at);if(allow('cn105')&&cn&&checkCN105(bytes.slice(at,at+cn)))return true;
+    const n=bytes[at];if(allow('taiseia')&&n>=4&&at+n<=bytes.length&&checkFrame(bytes.slice(at,at+n)))return true;
+    const end=s21End(at),candidate=bytes.slice(at,end+1);return allow('s21')&&end>=0&&end-at<131&&plausibleS21(candidate)&&checkS21(candidate);
+  }
   while(cursor<bytes.length){
     if(packets.length>=limits.packets)throw Error('封包超過 2000 筆，請分批轉譯。');
-    const rest=bytes.length-cursor,first=bytes[cursor],mode=options.protocol||'auto',end=s21End(cursor),nested=bytes.indexOf(2,cursor+1);
+    const rest=bytes.length-cursor,first=bytes[cursor],mode=options.protocol||'auto',end=s21End(cursor),nested=first===2?bytes.indexOf(2,cursor+1):-1;
     let length=0,protocol='unknown';
     const taiValid=first>=4&&first<=rest&&checkFrame(bytes.slice(cursor,cursor+first));
-    if(allow('x50a')&&xLength(cursor)&&checkX50A(bytes.slice(cursor,cursor+xLength(cursor)))){length=xLength(cursor);protocol='x50a';}
+    const fLength=allow('fujitsu')?fujitsuLength(bytes,cursor):0;
+    if(fLength&&validFujitsu(cursor)){length=fLength;protocol='fujitsu';}
+    else if(allow('x50a')&&xLength(cursor)&&checkX50A(bytes.slice(cursor,cursor+xLength(cursor)))){length=xLength(cursor);protocol='x50a';}
     else if(allow('cn105')&&cnLength(cursor)&&checkCN105(bytes.slice(cursor,cursor+cnLength(cursor)))){length=cnLength(cursor);protocol='cn105';}
     else if(allow('s21')&&end>=0&&end-cursor<131&&plausibleS21(bytes.slice(cursor,end+1))&&checkS21(bytes.slice(cursor,end+1))){length=end-cursor+1;protocol='s21';}
+    // A stray byte or S21 ACK plus the first five bytes of a register write
+    // can also pass TaiSEIA XOR. Prefer the verified complete TFSXW1 frame.
+    else if(mode==='auto'&&first>=4&&validFujitsu(cursor+1)){
+      length=1;protocol=[6,21].includes(first)&&context.protocol==='s21'?'s21':'unknown';
+    }
     else if(allow('taiseia')&&taiValid){length=first;protocol='taiseia';}
+    else if(fLength){length=Math.min(fLength,rest);protocol='fujitsu';}
     else if(allow('x50a')&&first===6&&(bytes[cursor+1]>=128||mode==='x50a')){length=Math.min(xLength(cursor)||rest,rest);protocol='x50a';}
     else if(allow('cn105')&&first===0xfc){length=Math.min(cnLength(cursor)||rest,rest);protocol='cn105';}
     else if(allow('s21')&&[6,21].includes(first)&&(mode==='s21'||context.protocol==='s21')){length=1;protocol='s21';}
+    // A truncated 02 00 00 prefix plus the next Fujitsu 03 is not S21.
+    else if(mode==='auto'&&first===2&&bytes[cursor+1]===0&&bytes[cursor+2]===0&&validFujitsu(cursor+3)){length=3;protocol='unknown';}
     else if(allow('s21')&&first===2&&nested>cursor&&(end<0||nested<end)&&validStart(nested)){length=nested-cursor;protocol=mode==='s21'?'s21':'unknown';}
     else if(allow('s21')&&first===2&&end>=0&&end-cursor<131){length=end-cursor+1;protocol='s21';}
     else if(allow('taiseia')&&first>=4&&first<=rest&&(mode==='taiseia'||[0,...names.keys()].includes(bytes[cursor+1])||options.format==='bare-services')){length=first;protocol='taiseia';}
@@ -219,8 +260,21 @@ function splitStream(bytes,options,context){
       length=next-cursor;protocol=mode==='auto'?'unknown':mode;
       if(mode==='auto'&&first>=4&&first>rest&&[0,...names.keys()].includes(bytes[cursor+1]))protocol='taiseia';
     }
-    if(length>1&&protocol!=='unknown'&&!(protocol==='x50a'?checkX50A(bytes.slice(cursor,cursor+length)):protocol==='cn105'?checkCN105(bytes.slice(cursor,cursor+length)):protocol==='s21'?checkS21(bytes.slice(cursor,cursor+length)):checkFrame(bytes.slice(cursor,cursor+length)))){
-      for(let i=cursor+1;i<cursor+length;i++)if(validStart(i)){length=i-cursor;break;}
+    const verify=verifyFrame[protocol];
+    if(length>1&&verify&&!verify(bytes.slice(cursor,cursor+length))){
+      // Init2 and register lists contain incidental valid XOR subsequences.
+      // Recover a verified TFSXW1 frame before trying any shorter XOR match.
+      let recovered=false;
+      if(protocol==='fujitsu'){
+        for(let i=cursor+1;i<cursor+length;i++){
+          if(validFujitsu(i)){length=i-cursor;recovered=true;break;}
+        }
+      }
+      const aligned=protocol==='fujitsu'&&fLength===length&&(length===rest||validStart(cursor+length));
+      if(!recovered&&!aligned)for(let i=cursor+1;i<cursor+length;i++){
+        if(protocol==='fujitsu'&&bytes[i]===4)continue;
+        if(validStart(i)){length=i-cursor;break;}
+      }
     }
     const packet=decodePacket(bytes.slice(cursor,cursor+length),{...options,protocol,deviceId:selection(options)||context.deviceId||'auto',requestBytes:context.request});
     packet.offset=cursor;packets.push(packet);
@@ -262,8 +316,8 @@ export function translateCapture(capture,options={}){
     const bytes=byteArray(record.bytes);count+=bytes.length;if(count>limits.bytes)throw Error('單次最多轉譯 64KB 封包資料。');
     if(record.source!==lastSource){contextId=null;lastSource=record.source;}
     let profile,raw=capture.profiles?.[record.profileRevision];
-    if(!['s21','cn105','x50a'].includes(raw?.protocol)&&raw){try{profile=validateProfile(structuredClone(raw));}catch{if(!warnings.length)warnings.push('部分設定快照未通過驗證，使用內建功能表。');}}
-    const optionsForPacket={...options,profile,protocol:['taiseia','s21','cn105','x50a'].includes(record.protocol)?record.protocol:options.protocol||'auto',direction:record.direction,deviceId:selection(options)||profile?.saId||contextId||'auto',format:['bare-services','registration'].includes(record.format)?record.format:options.format,requestBytes:previous.get(record.requestId)};
+    if(!['s21','cn105','x50a','fujitsu'].includes(raw?.protocol)&&raw){try{profile=validateProfile(structuredClone(raw));}catch{if(!warnings.length)warnings.push('部分設定快照未通過驗證，使用內建功能表。');}}
+    const optionsForPacket={...options,profile,protocol:['taiseia','s21','cn105','x50a','fujitsu'].includes(record.protocol)?record.protocol:options.protocol||'auto',direction:record.direction,deviceId:selection(options)||profile?.saId||contextId||'auto',format:['bare-services','registration'].includes(record.format)?record.format:options.format,requestBytes:previous.get(record.requestId)};
     const p=decodePacket(bytes,optionsForPacket);p.index=packets.length+1;p.recordId=record.id;p.source=String(record.source||'匯入').slice(0,100);p.timestamp=String(record.timestamp||'').slice(0,100);packets.push(p);
     if(p.checksum?.valid){if(p.protocol==='taiseia'&&p.deviceId)contextId=p.deviceId;if(record.direction==='RX'&&bytes.length===6&&bytes[1]===0&&bytes[3]===255&&bytes[4]===255)previous.set(record.id,bytes);}
   }

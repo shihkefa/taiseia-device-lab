@@ -1,11 +1,43 @@
-import {checkFrame} from './protocol.js?v=1.3.9';
-import {checkS21,commandS21,ACK,NAK} from './s21.js?v=1.3.9';
-import {checkCN105,isCN105Request} from './cn105.js?v=1.3.9';
-import {checkX50A,isX50ARequest} from './x50a.js?v=1.3.9';
+import {checkFrame} from './protocol.js?v=1.4.0';
+import {checkS21,commandS21,ACK,NAK} from './s21.js?v=1.4.0';
+import {checkCN105,isCN105Request} from './cn105.js?v=1.4.0';
+import {checkX50A,isX50ARequest} from './x50a.js?v=1.4.0';
+import {checkFujitsu,isFujitsuRequest,isFujitsuResponse} from './fujitsu.js?v=1.4.0';
 export const SERIAL_PRESETS={taiseia:{baudRate:9600,dataBits:8,parity:'none',stopBits:1},s21:{baudRate:2400,dataBits:8,parity:'even',stopBits:2},cn105:{baudRate:2400,dataBits:8,parity:'even',stopBits:1},x50a:{baudRate:9600,dataBits:8,parity:'even',stopBits:1},'x50a-e2':{baudRate:9600,dataBits:8,parity:'even',stopBits:2}};
+// Web Serial has no line-inversion flag. The upstream controller's inverted
+// UART needs matching hardware. Its decoded bytes share TaiSEIA's 8N1 slot.
+SERIAL_PRESETS.fujitsu=SERIAL_PRESETS.taiseia;
 const SA_IDS=[1,3,4,8,14,15];
 export function isTaiRequest(b){return b.length===6&&checkFrame(b)&&(b[1]===0?b[2]<=8&&b[2]!==3&&b[3]===255&&b[4]===255:SA_IDS.includes(b[1])&&(b[2]&127)!==127&&((b[2]&128)!==0||(b[3]===255&&b[4]===255)));}
 export function isS21Request(b){return checkS21(b)&&(/^[FDR][A-Za-z0-9]$/.test(commandS21(b))||['M','V','VS000M'].includes(commandS21(b)));}
+
+// 02 is also S21 STX and FC is also the start of CN105. A Fujitsu frame
+// always has three zero bytes before the payload length. Never search its
+// binary registers for S21 ETX or a fresh STX while receiving the frame.
+function fujitsuPrefix(b,i=0){
+  return [0,1,2,3,0xfc,0xfe].includes(b[i]) &&
+    (b.length<=i+1||b[i+1]===0) && (b.length<=i+2||b[i+2]===0) && (b.length<=i+3||b[i+3]===0);
+}
+function completeFujitsuRequest(b,i){
+  if(b[i]>3||i+5>b.length||!fujitsuPrefix(b,i))return false;
+  const end=i+7+b[i+4];
+  return end<=b.length&&b[i+4]<=121&&isFujitsuRequest(b.slice(i,end));
+}
+function nextInit1(b){
+  return b.findIndex((v,i)=>i>0&&v===0&&completeFujitsuRequest(b,i));
+}
+function fujitsuLengthPossible(cmd,size){
+  if(size>121||size<1)return false;
+  if(cmd===3)return (size%2===0&&size<=60)||size%4===1;
+  if(cmd===2)return size===1||size%4===0;
+  return size===1||(cmd<2&&size===4);
+}
+function nextRequest(b){
+  return b.findIndex((v,i)=>i>0&&(completeFujitsuRequest(b,i)||
+    v===0xfc&&i+5<=b.length&&isCN105Request(b.slice(i,i+6+b[i+4]))||
+    v===6&&(isTaiRequest(b.slice(i,i+6))||i+3<=b.length&&isX50ARequest(b.slice(i,i+b[i+2])))||
+    v===2&&b[i+1]!==0&&isS21Request(b.slice(i,b.indexOf(3,i+3)+1))));
+}
 // Unknown 06 is held as a possible TaiSEIA length. It is only treated as an ACK
 // after S21 has been selected or recognized from a complete valid command.
 export class DiscoveryParser {
@@ -22,6 +54,36 @@ export class DiscoveryParser {
     const events=[];
     while(this.buffer.length){
       const first=this.buffer[0],allowS21=['auto','s21'].includes(this.protocol),allowTai=['auto','taiseia'].includes(this.protocol);
+      if(['auto','fujitsu'].includes(this.protocol)&&fujitsuPrefix(this.buffer)){
+        const length=this.buffer.length>=5?this.buffer[4]+7:null;
+        if(length!==null&&!fujitsuLengthPossible(first,length-7)){
+          events.push({type:'error',protocol:'fujitsu',bytes:this.buffer.splice(0,1),reason:'富士通資料長度不符；重新同步'});continue;
+        }
+        if(length===null||this.buffer.length<length){
+          // A damaged length must not delay a valid initialization until
+          // staleMs (300 ms), beyond the controller's 200 ms response window.
+          // An incomplete response can contain arbitrary data, even a
+          // checksum-valid frame from another family. Only a verified fresh
+          // Init1 can interrupt it before the inter-chunk timeout.
+          const next=nextInit1(this.buffer);
+          if(!stale&&next<0)break;
+          events.push({type:'error',protocol:'fujitsu',bytes:this.buffer.splice(0,next>0?next:1),reason:'富士通殘包或長度不符；重新同步'});continue;
+        }
+        const bytes=Uint8Array.from(this.buffer.slice(0,length));
+        if(!checkFujitsu(bytes)){
+          events.push({type:'error',protocol:'fujitsu',bytes:this.buffer.splice(0,1),reason:'富士通 checksum 不符；重新同步'});continue;
+        }
+        this.buffer.splice(0,length);
+        if(this.protocol==='auto'&&isFujitsuRequest(bytes))this.protocol='fujitsu';
+        events.push({type:'frame',protocol:'fujitsu',bytes});continue;
+      }
+      // A truncated CN105/X50A header can claim more bytes than both the
+      // prefix and Init1 together. Never pre-empt a complete outer packet.
+      if(this.protocol==='auto'&&((first===0xfc&&this.buffer[4]+6>this.buffer.length)||
+          (first===6&&this.buffer[1]>=0x80&&this.buffer[2]>this.buffer.length))){
+        const next=nextInit1(this.buffer);
+        if(next>0){events.push({type:'error',protocol:'auto',bytes:this.buffer.splice(0,next),reason:'未完成的前綴；保留富士通初始化命令'});continue;}
+      }
       // X50A also starts with 06, but byte 2 is its length. Its command byte
       // occupies a different namespace from a TaiSEIA SA and S21's bare ACK.
       if(['auto','x50a'].includes(this.protocol)&&first===6&&(this.protocol==='x50a'||this.buffer.length>=2&&this.buffer[1]>=0x80)){
@@ -37,22 +99,37 @@ export class DiscoveryParser {
         if(this.buffer.length>=4&&(this.buffer[2]!==1||this.buffer[3]!==0x30)||length>70){events.push({type:'error',protocol:'cn105',bytes:this.buffer.splice(0,1),reason:'CN105 標頭／長度不符；重新同步'});continue;}
         if(length===null||this.buffer.length<length){if(!stale)break;events.push({type:'error',protocol:'cn105',bytes:this.buffer.splice(0,1),reason:'CN105 殘包逾時；重新同步'});continue;}
         const bytes=Uint8Array.from(this.buffer.slice(0,length));
-        if(!checkCN105(bytes)){const next=this.buffer.findIndex((b,i)=>i>0&&b===0xfc&&this.buffer[i+2]===1&&this.buffer[i+3]===0x30);events.push({type:'error',protocol:'cn105',bytes:this.buffer.splice(0,next>0?next:length),reason:'CN105 checksum 不符；靜默丟棄並重新同步'});continue;}
+        if(!checkCN105(bytes)){
+          // Keep partial Fujitsu headers too when a bad CN105 length
+          // overlaps a new start that arrived in a separate USB chunk.
+          const next=this.buffer.findIndex((b,i)=>i>0&&(
+            b===0xfc&&this.buffer[i+2]===1&&this.buffer[i+3]===0x30||
+            this.protocol==='auto'&&fujitsuPrefix(this.buffer,i)));
+          events.push({type:'error',protocol:'cn105',bytes:this.buffer.splice(0,next>0?next:length),reason:'CN105 checksum 不符；靜默丟棄並重新同步'});continue;
+        }
         this.buffer.splice(0,length);if(this.protocol==='auto'&&isCN105Request(bytes))this.protocol='cn105';
         events.push({type:'frame',protocol:'cn105',bytes});continue;
       }
       if(this.protocol==='s21'&&[ACK,NAK].includes(first)){events.push({type:'control',protocol:'s21',bytes:Uint8Array.from(this.buffer.splice(0,1))});continue;}
       if(allowS21&&first===2){
+        if(this.protocol==='auto'&&this.buffer.length>1&&fujitsuPrefix(this.buffer,1)){
+          events.push({type:'error',protocol:'auto',bytes:this.buffer.splice(0,1),reason:'無效 S21 命令；保留後續封包'});continue;
+        }
         const end=this.buffer.indexOf(3,3);
         // A stray S21 STX must not eat a complete request from another family.
         // Test the current full frame first, so binary payload is not resliced.
         if(this.protocol==='auto'&&(end<0||!checkS21(this.buffer.slice(0,end+1)))){
-          const next=this.buffer.findIndex((b,i)=>i>0&&(b===0xfc&&i+5<=this.buffer.length&&isCN105Request(this.buffer.slice(i,i+6+this.buffer[i+4]))||b===6&&(isTaiRequest(this.buffer.slice(i,i+6))||i+3<=this.buffer.length&&isX50ARequest(this.buffer.slice(i,i+this.buffer[i+2])))));
+          const next=nextRequest(this.buffer);
           if(next>0){events.push({type:'error',protocol:'auto',bytes:this.buffer.splice(0,next),reason:'前導 STX 與後續協議不符；保留完整有效控制器命令'});continue;}
         }
         const restart=this.buffer.indexOf(2,1);
         if(restart>0&&(end<0||restart<end)){events.push({type:'error',protocol:'s21',bytes:this.buffer.splice(0,restart),reason:'S21 新 STX；捨棄未完成前綴'});continue;}
         if(end<0){if(!stale&&this.buffer.length<=131)break;events.push({type:'error',protocol:'s21',bytes:this.buffer.splice(0,1),reason:'S21 殘包逾時／超長'});continue;}
+        // A fragmented Fujitsu read starts with 03. Keep this byte if it
+        // merely terminated a corrupt S21 prefix.
+        if(this.protocol==='auto'&&!checkS21(this.buffer.slice(0,end+1))&&fujitsuPrefix(this.buffer,end)){
+          events.push({type:'error',protocol:'s21',bytes:this.buffer.splice(0,end),reason:'S21 checksum 不符；保留可能的富士通前綴'});continue;
+        }
         const bytes=Uint8Array.from(this.buffer.splice(0,end+1));
         if(!checkS21(bytes)){events.push({type:'error',protocol:'s21',bytes,reason:'S21 checksum 不符；靜默丟棄'});continue;}
         if(this.protocol==='auto'&&isS21Request(bytes))this.protocol='s21';
@@ -61,6 +138,12 @@ export class DiscoveryParser {
       if(allowTai&&first===6){
         if(this.buffer.length<6){if(!stale)break;events.push({type:'error',protocol:this.protocol,bytes:this.buffer.splice(0,1),reason:'未完成的 TaiSEIA 請求／未辨識 ACK'});continue;}
         const bytes=Uint8Array.from(this.buffer.slice(0,6));
+        // Bare ACK + Fujitsu 02 with a four-byte write has a coincidentally
+        // valid TaiSEIA XOR (06 02 00 00 00 04). Do not consume its header.
+        if(this.protocol==='auto'&&!isTaiRequest(bytes)&&fujitsuPrefix(this.buffer,1)&&fujitsuLengthPossible(bytes[1],bytes[5])){
+          if(!stale&&this.buffer.length<8+bytes[5])break;
+          if(completeFujitsuRequest(this.buffer,1)){events.push({type:'error',protocol:'auto',bytes:this.buffer.splice(0,1),reason:'前導 06；保留完整富士通控制器命令'});continue;}
+        }
         if(this.protocol==='auto'&&!isTaiRequest(bytes)&&isTaiRequest(this.buffer.slice(1,7))){events.push({type:'error',protocol:'taiseia',bytes:this.buffer.splice(0,1),reason:'前導 06 形成非請求框架；重新對齊有效控制器命令'});continue;}
         if(checkFrame(bytes)){this.buffer.splice(0,6);if(this.protocol==='auto'&&isTaiRequest(bytes))this.protocol='taiseia';events.push({type:'frame',protocol:'taiseia',bytes});continue;}
         events.push({type:'error',protocol:'taiseia',bytes:this.buffer.splice(0,1),reason:'TaiSEIA XOR 不符；重新同步'});continue;
@@ -75,6 +158,7 @@ export class DiscoveryParser {
 export class DiscoverySession {
   #cn105Followups=new WeakSet();
   #x50aFollowups=new WeakSet();
+  #fujitsuStep=null;
   constructor(options={}){this.reset(options);}
   reset({protocol='auto',deviceId=1,autoDevice=true}={}){
     this.configuredProtocol=protocol;this.protocol=null;this.deviceId=deviceId;this.autoDevice=autoDevice;
@@ -82,13 +166,24 @@ export class DiscoverySession {
     this.stage='waiting';this.evidence='等待有效控制器命令';this.lastRx=null;this.confirmedAt=null;
     this.#cn105Followups=new WeakSet();
     this.#x50aFollowups=new WeakSet();
+    this.#fujitsuStep=null;
   }
   observe(protocol,bytes,now=performance.now()){
-    if(!['s21','taiseia','cn105','x50a'].includes(protocol)||(protocol==='x50a'&&!isX50ARequest(bytes))||(protocol==='cn105'&&!isCN105Request(bytes))||(protocol==='s21'&&!isS21Request(bytes))||(protocol==='taiseia'&&!isTaiRequest(bytes)))return {accepted:false,reason:'不是可辨識的控制器命令'};
+    if(!['s21','taiseia','cn105','x50a','fujitsu'].includes(protocol)||(protocol==='fujitsu'&&!isFujitsuRequest(bytes))||(protocol==='x50a'&&!isX50ARequest(bytes))||(protocol==='cn105'&&!isCN105Request(bytes))||(protocol==='s21'&&!isS21Request(bytes))||(protocol==='taiseia'&&!isTaiRequest(bytes)))return {accepted:false,reason:'不是可辨識的控制器命令'};
     if(this.configuredProtocol!=='auto'&&protocol!==this.configuredProtocol||this.protocol&&protocol!==this.protocol)return {accepted:false,reason:'協議與已鎖定連線不符'};
     this.protocol=protocol;
     let changed=false;
-    if(protocol==='x50a'){
+    if(protocol==='fujitsu'){
+      changed=this.deviceId!=='fujitsu';this.deviceId='fujitsu';this.deviceBasis='fujitsu-family';
+      // The second request is evidence only if the first ACK was already
+      // written, not just scheduled. A new 00 starts a fresh exchange.
+      const follows=bytes[0]===1&&this.identitySent&&now-this.identitySent.at<=10000;
+      this.#fujitsuStep={request:bytes,follows};
+      this.identitySent=false;
+      if(bytes[0]===0){this.confirmedAt=null;this.stage='detected';this.evidence='收到富士通 00 初始化，等待第一段回覆';}
+      else if(follows){this.evidence='已收到富士通 01 連線命令，等待第二段回覆';}
+      else if(this.confirmedAt===null){this.stage='detected';this.evidence='富士通命令已辨識，尚未觀察到完整 00 → 01 初始化';}
+    }else if(protocol==='x50a'){
       changed=this.deviceId!=='x50a';this.deviceId='x50a';this.deviceBasis='x50a-family';
       if(bytes[1]===0xaa){this.#x50aFollowups=new WeakSet();this.identitySent=false;this.confirmedAt=null;this.stage='detected';this.evidence='收到 X50A AA 初始化，等待就緒回覆';}
       else if(this.identitySent&&now-this.identitySent.at<=10000)this.#x50aFollowups.add(bytes);
@@ -111,7 +206,14 @@ export class DiscoverySession {
     return {accepted:true,changed,deviceId:this.deviceId};
   }
   sent(protocol,request,response,now=performance.now()){
-    if(protocol==='x50a'){
+    if(protocol==='fujitsu'){
+      const step=this.#fujitsuStep;
+      if(!step||step.request!==request||!isFujitsuResponse(response)||request[0]!==response[0]||response[5]!==1)return;
+      this.#fujitsuStep=null;
+      if(request[0]===0){this.identitySent={at:now};this.stage='identity-sent';this.evidence='已回覆富士通 00，等待控制器送出 01';}
+      else if(step.follows){this.confirmedAt=now;this.stage='established';this.evidence='富士通 00 初始化、01 連線均已送出成功回覆';}
+      else if(this.confirmedAt===null){this.stage='responding';this.evidence='已回覆富士通命令，尚未完成兩段初始化';}
+    }else if(protocol==='x50a'){
       if(!checkX50A(response)||response[4]!==6||request[1]!==response[1])return;
       if(request[1]===0xaa&&response.length===7&&response[5]===1){this.identitySent={at:now};this.stage='identity-sent';this.evidence='已送出 X50A AA 就緒回覆，等待控制器後續查詢';}
       else if(this.#x50aFollowups.has(request)){this.#x50aFollowups.delete(request);this.stage='established';this.confirmedAt=now;this.evidence='已完成 AA → 就緒回覆 → 控制器後續命令 → 對應狀態回覆；X50A 無獨立 ACK';}

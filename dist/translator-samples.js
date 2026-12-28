@@ -1,5 +1,23 @@
-// Synthetic TaiSEIA examples, not hardware captures. Each SA has its own IDs.
-import {frame,hex} from './protocol.js?v=1.3.9';
+// Synthetic examples, not hardware captures. Each TaiSEIA SA has its own IDs.
+import {frame,hex} from './protocol.js?v=1.4.0';
+import {FujitsuEngine,FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.4.0';
+
+// Use a fresh virtual unit, isolated from the working simulator and the port.
+export function fujitsuTranslationSample(){
+  const unit=new FujitsuEngine();
+  const {init1,init2,init3,A,B,C}=FUJITSU_GROUPS;
+  const settings=[[0x1000,1],[0x1001,1],[0x1002,245],[0x1003,8]];
+  const requests=[
+    initFujitsu(1),initFujitsu(2),
+    readFujitsu(init1),readFujitsu(init2),readFujitsu(init3),
+    readFujitsu(A),writeFujitsu(settings),readFujitsu(settings.map(([address])=>address)),
+    readFujitsu(B),readFujitsu(C)
+  ];
+  const rows=requests.flatMap(request=>[
+    'RX: '+hex(request),...unit.handle(request).responses.map(reply=>'TX: '+hex(reply))
+  ]);
+  return {text:rows.join('\n'),count:rows.length};
+}
 const examples={
   1:{name:'空調',read:[3,26],write:[0,1],status:[[0,1],[3,26],[4,28],[36,23]]},
   3:{name:'洗衣機',read:[2,10],write:[0,1],status:[[0,1],[2,10],[26,23],[30,123]]},

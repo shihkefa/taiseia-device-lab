@@ -1,6 +1,15 @@
 // Synthetic examples, not hardware captures. Each TaiSEIA SA has its own IDs.
-import {frame,hex} from './protocol.js?v=1.4.0';
-import {FujitsuEngine,FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.4.0';
+import {frame,hex} from './protocol.js?v=1.5.0';
+import {FujitsuEngine,FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.5.0';
+
+import {GreeEngine,greeDemo} from './gree.js?v=1.5.0';
+import {MideaEngine,mideaDemo} from './midea.js?v=1.5.0';
+
+export function airTranslationSample(protocol){
+  if(!['gree','midea'].includes(protocol))throw Error('未支援的範例');
+  const unit=protocol==='gree'?new GreeEngine():new MideaEngine();
+  return exchangeSample(unit,protocol==='gree'?greeDemo():mideaDemo());
+}
 
 // Use a fresh virtual unit, isolated from the working simulator and the port.
 export function fujitsuTranslationSample(){
@@ -13,6 +22,9 @@ export function fujitsuTranslationSample(){
     readFujitsu(A),writeFujitsu(settings),readFujitsu(settings.map(([address])=>address)),
     readFujitsu(B),readFujitsu(C)
   ];
+  return exchangeSample(unit,requests);
+}
+function exchangeSample(unit,requests){
   const rows=requests.flatMap(request=>[
     'RX: '+hex(request),...unit.handle(request).responses.map(reply=>'TX: '+hex(reply))
   ]);

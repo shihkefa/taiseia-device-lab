@@ -15,4 +15,8 @@
 #fujitsu-features label{display:flex;align-items:center;flex-direction:row;gap:9px;margin:0;padding:12px;border:1px solid #d6e4eb;border-radius:7px;cursor:pointer}
 #fujitsu-features input{min-height:0;accent-color:var(--accent)}
 #fujitsu-features small{margin-left:auto;font:12px Consolas,monospace;color:#50627a}
+#gree-settings .settings-grid,#midea-settings .settings-grid{grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:12px 20px;margin:16px 0}
+#gree-settings label,#midea-settings label{min-width:0;margin:0}
+#gree-settings select,#midea-settings select{width:100%;min-width:0;text-overflow:ellipsis}
+#midea-settings .inline-check{align-self:end;min-height:44px;display:flex;align-items:center;flex-direction:row;gap:8px}
 .quick-commands button{max-width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere}

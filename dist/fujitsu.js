@@ -1,5 +1,5 @@
 // Fujitsu UTY-TFSXW1, appliance side. Protocol references and assumptions: docs/fujitsu.md.
-import {hex,hexWord} from './protocol.js?v=1.4.0';
+import {hex,hexWord} from './protocol.js?v=1.5.0';
 
 export const FUJITSU_GROUPS={
   init1:[0x0001,0x0101],

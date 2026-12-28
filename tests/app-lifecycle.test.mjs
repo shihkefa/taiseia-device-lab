@@ -408,7 +408,7 @@ test('automatic UART scanning times out at sixty seconds and never reopens after
       assert.equal(open.port,app.port);
       assert.deepEqual(
         [open.options.baudRate,open.options.dataBits,open.options.parity,open.options.stopBits],
-        [[9600,8,'none',1],[2400,8,'even',2],[2400,8,'even',1],[9600,8,'even',1],[9600,8,'even',2]][index%5],
+        [[9600,8,'none',1],[2400,8,'even',2],[2400,8,'even',1],[9600,8,'even',1],[9600,8,'even',2],[4800,8,'even',1]][index%6],
       );
     }
     await app.advanceTo(59999);
@@ -607,4 +607,99 @@ test('Fujitsu offline workbench, temperature offset, sensor FFFF, feature import
     assert.doesNotMatch(el('quick-commands').innerHTML,/左右擺風/);
     el('protocol-mode').value='taiseia';app.fire('protocol-mode','change');
     assert.equal(el('fujitsu-settings').hidden,true);assert.equal((await app.inspect()).device.saId,1);
+  });
+
+import {greeDemo,GREE_PROFILE} from '../dist/gree.js';
+import {mideaDemo,MIDEA_PROFILE} from '../dist/midea.js';
+for(const [protocol,baud,parity,demo,profile] of [
+  ['gree',4800,'even',greeDemo,GREE_PROFILE],['midea',9600,'none',mideaDemo,MIDEA_PROFILE]
+]){
+  test(protocol+' serial candidate, two real writes, lock and passive translation',
+    {timeout:5000,concurrency:false},async context=>{
+      const app=await appHarness(context,{mockClock:true}),el=app.element;
+      const connecting=app.connect();app.request.resolve(app.port);await connecting;
+      if(protocol==='gree')for(let time=4000;time<=20000;time+=4000)await app.advanceTo(time);
+      assert.equal(app.opens.at(-1).options.baudRate,baud);
+      const frames=demo(),idx=protocol==='gree'?0:2,first=frames[idx];
+      await app.push(first.slice(0,3));assert.equal(app.writes.length,0);
+      await app.push(first.slice(3));
+      assert.equal(el('device-type').value,protocol);
+      assert.equal(app.writes.length,1);
+      assert.match(el('protocol-evidence').textContent,/候選/);
+      const count=app.opens.length;
+      await app.advanceTo(protocol==='gree'?24000:4000);
+      assert.equal(app.opens.length,count);
+      await app.push(frames[idx+1]);
+      assert.equal((await app.inspect()).discovery.stage,'established');
+      assert.match(el('scan-status').textContent,/協議已鎖定/);
+      await app.advanceTo(45000);
+      assert.equal(app.opens.length,count);
+      await app.push(frames[idx+2]);
+      assert.match(el('state-summary').innerHTML,/開機.*24/);
+      const before=await app.inspect();app.fire('translation-sample-'+protocol);
+      assert.equal(Number(el('translator-total').textContent),2*frames.length);
+      assert.equal(Number(el('translator-invalid').textContent),0);
+      assert.equal(app.writes.length,3);assert.deepEqual(await app.inspect(),before);
+    });
+  test(protocol+' offline demo, profile settings, serial presets and import',
+    {timeout:4000,concurrency:false},async context=>{
+      const app=await appHarness(context),el=app.element;
+      el('device-type').value=protocol;app.fire('device-type','change');
+      assert.equal(el('baud').value,baud);assert.equal(el('parity').value,parity);
+      assert.equal(el(protocol+'-settings').hidden,false);
+      assert.equal(el('fujitsu-settings').hidden,true);
+      assert.equal(el('test-command').value,hex(demo()[0]));
+      if(protocol==='gree'){
+        el('gree-variant').value='cs532ax31';el('gree-codec').value='half16';
+      }else{
+        assert.doesNotMatch(el('device-fields').innerHTML,/累計能耗/);
+        el('midea-sync').value='portasplit';el('midea-capabilities').checked=false;
+        el('midea-energy').value='bcd';
+      }
+      el(protocol+'-delay').value='30';app.fire(protocol+'-apply');
+      const changed=(await app.inspect()).device;
+      assert.equal(changed.replyDelay,30);
+      if(protocol==='gree'){
+        assert.equal(changed.variant,'cs532ax31');assert.equal(changed.tempCodec,'half16');
+        el('value-4').value='23.5';app.fire('value-4','change');
+      }else{
+        assert.equal(changed.syncMode,'portasplit');assert.equal(changed.capabilities,false);
+        assert.match(el('device-fields').innerHTML,/累計能耗/);
+        el('value-11').value='123456.78';app.fire('value-11','change');
+      }
+      app.fire('demo');
+      const result=await app.inspect();
+      assert.equal(result.discovery.stage,'established');
+      assert.equal(result.counts.RX,demo(changed).length);assert.equal(result.counts.TX,result.counts.RX);
+      assert.equal(result.counts.error,0);assert.equal(app.writes.length,0);
+      const value=id=>result.device.services.find(s=>s.id===id).raw;
+      assert.equal(value(0),1);assert.equal(value(3),protocol==='gree'?24:49);
+      assert.equal(protocol==='gree'?value(4):value(11),protocol==='gree'?47:12345678);
+      app.fire('reset-state');
+      assert.equal((await app.inspect()).device.services.find(s=>s.id===0).raw,0);
+      el('protocol-mode').value='taiseia';app.fire('protocol-mode','change');
+      assert.equal(el(protocol+'-settings').hidden,true);
+      el('import-profile').files=[{size:7000,text:async()=>JSON.stringify(profile)}];
+      await app.fire('import-profile','change');
+      assert.equal(el('device-type').value,protocol);
+      assert.equal((await app.inspect()).device.replyDelay,0);
+    });
+}
+
+test('misaligned Gree candidate aligns TX, expires and resumes scanning without a permanent lock',
+  {timeout:4000,concurrency:false},async context=>{
+    const app=await appHarness(context,{mockClock:true});
+    const connecting=app.connect();app.request.resolve(app.port);await connecting;
+    await app.push(greeDemo()[0]);await settle();await settle();
+    assert.equal(app.writes.length,1);assert.equal(app.opens.at(-1).options.baudRate,4800);
+    assert.equal((await app.inspect()).discovery.candidate,true);
+    await app.advanceTo(10001);
+    assert.equal((await app.inspect()).discovery.candidate,false);
+    await app.advanceTo(14002);
+    const q=mideaDemo();
+    await app.push(q[2]);await settle();await settle();
+    await app.push(q[3]);await settle();
+    assert.equal((await app.inspect()).discovery.stage,'established');
+    assert.equal(app.opens.at(-1).options.baudRate,9600);
+    assert.equal(app.opens.at(-1).options.parity,'none');
   });

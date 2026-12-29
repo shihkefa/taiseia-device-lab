@@ -1,6 +1,6 @@
 // Device-side X50A subset, independently implemented from the public controller
 // mappings pinned in docs/x50a.md. UART 9600 8E1; legacy simulator also uses 8E2.
-import {hex,signed} from './protocol.js?v=1.5.6';
+import {hex,signed} from './protocol.js?v=1.6.0';
 export const X50A_COMMANDS={170:'初始化 AA',183:'室外狀態 B7',186:'型號 BA',187:'相容資料 BB',189:'溫度 BD',190:'風扇／風向 BE',202:'設定／狀態 CA',203:'風速／風向 CB'};
 export const X50A_ENUMS={power:{0:'關',1:'開'},mode:{0:'送風',1:'暖房',2:'冷房',3:'自動',7:'除濕'},fan:{0:'自動',1:'1',2:'2',3:'3',4:'4',5:'5'},vane:{0:'位置 0',1:'位置 1',2:'位置 2',3:'位置 3',4:'位置 4',7:'擺動'},operation:{1:'暖房',2:'冷房',6:'其他／待機'}};
 export const checksumX50A=b=>(255-Array.from(b).reduce((sum,n)=>sum+n,0))&255;

@@ -1,4 +1,4 @@
-import {initFujitsu,readFujitsu} from './fujitsu.js?v=1.5.6';
+import {initFujitsu,readFujitsu} from './fujitsu.js?v=1.6.0';
 
 // This is a fingerprint of this particular ESPHome build, NOT a UART decoder.
 // F = 0xf0; 0 = 0x00. Unknown and ambiguous bursts must never become writes.

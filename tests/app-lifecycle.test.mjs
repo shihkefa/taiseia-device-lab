@@ -18,7 +18,7 @@ function deferred() {
 
 // The app is exercised through its event handlers, rendered text, Web Serial
 // streams and existing read-only inspection tool. No private app state is exposed.
-async function appHarness(context,{holdOpen=false,mockClock=false}={}) {
+async function appHarness(context,{holdOpen=false,mockClock=false,writeGate=null}={}) {
   const elements=new Map(),tools=new Map(),originals=new Map(),connections=[];
   const intervals=[],opens=[],writes=[],paints=[];
   const request=deferred(),openGate=deferred(),openStarted=deferred();
@@ -59,7 +59,10 @@ async function appHarness(context,{holdOpen=false,mockClock=false}={}) {
       openStarted.resolve();
       if(holdOpen)await openGate.promise;
       this.readable=new ReadableStream({start(controller){incoming=controller;}});
-      this.writable=new WritableStream({write(bytes){writes.push(Array.from(bytes));}});
+      this.writable=new WritableStream({async write(bytes){
+        if(writeGate){writeGate.started.resolve();await writeGate.allow.promise;}
+        writes.push(Array.from(bytes));
+      }});
     },
     async close(){closeCount++;this.readable=null;this.writable=null;},
     getInfo(){return {usbVendorId:0x1234};},
@@ -240,11 +243,17 @@ test('profile metadata cannot substitute another protocol formatter or inject ma
 
 test('clearing capture before a delayed reply retains the reply profile for later translation',
   {timeout:3000,concurrency:false},async context=>{
-    const app=await appHarness(context),profile=structuredClone(PROFILES[0]);profile.replyDelay=20;profile.services.find(s=>s.id===0).name='自訂電源欄位';
+    // Gate the actual stream write. A wall-clock delay alone can elapse
+    // before clear-log runs when tests and builds run concurrently.
+    const writeGate={started:deferred(),allow:deferred()};
+    const app=await appHarness(context,{writeGate}),profile=structuredClone(PROFILES[0]);profile.replyDelay=20;profile.services.find(s=>s.id===0).name='自訂電源欄位';
     app.element('import-profile').files=[{size:1000,text:async()=>JSON.stringify(profile)}];await app.fire('import-profile','change');
     const connecting=app.connect();app.request.resolve(app.port);await connecting;
-    await app.push([6,1,0,255,255,7]);app.fire('clear-log');
-    await new Promise(resolve=>setTimeout(resolve,80));assert.equal(app.writes.length,1);
+    await app.push([6,1,0,255,255,7]);
+    await writeGate.started.promise;
+    app.fire('clear-log');
+    writeGate.allow.resolve();
+    await settle();assert.equal(app.writes.length,1);
     app.fire('translator-load-capture');assert.match(app.element('translator-results').innerHTML,/自訂電源欄位/);
   });
 

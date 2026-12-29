@@ -1,6 +1,6 @@
 // Experimental CH340 capture of a known, inverted TFSXW1 command set.
 // Adapter UART is 24000 8N1. Never treat the samples as a verified checksum.
-import {FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.5.6';
+import {FUJITSU_GROUPS,initFujitsu,readFujitsu,writeFujitsu} from './fujitsu.js?v=1.6.0';
 
 // Detect falling edges, then take the eight UART sample centers. Timings are
 // integer half-ticks of the 24 kbaud clock. ESP symbol = 5, CH340 symbol = 2.

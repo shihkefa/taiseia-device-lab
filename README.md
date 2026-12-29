@@ -6,6 +6,12 @@ GitHub Pages 從 `main` 分支根目錄發布，入口頁會導向 `dist/index.h
 
 網頁扮演家電，控制器透過電腦的 USB 串口介面向網頁讀寫。本專案使用純 HTML/CSS/JavaScript，不需要 npm 安裝或後端資料庫。封包與設備狀態只存在瀏覽器工作階段，不會上傳。
 
+## v1.6.0 三菱重工 MHI CNS SPI
+
+[開啟三菱重工 SPI 分頁](https://shihkefa.github.io/taiseia-device-lab/dist/index.html#mhi) · [接線與燒錄說明](docs/mhi.md) · [接線圖 PDF](dist/mhi/MHI-C3-D17.pdf) · [C3 韌體原始碼](bridge/esp32c3) · [C3 4 MB 合併 BIN](dist/mhi/MHI-C3-v1.0.0-merged.bin)
+
+網頁搭配 ESP32-C3 SuperMini 模擬空調室內機，透過原生 USB 收發命令。C3 主動產生 SPI 時脈，可測試 20／33 bytes 協商、開關、五種模式、16–30 °C、風速、擺風與回風溫度。實體測試請先拔除家電線束，將 C3 接至 D17 控制器。三菱電機 CN105 仍用原本的串口工作台。未接板時可按「離線示範」。
+
 ## v1.5.6 富士通 CH340 讀寫實驗
 
 富士通控制器維持反相 9600 8N1。下表的速率只用於電腦端。測試前請完全拔掉實體空調線束。

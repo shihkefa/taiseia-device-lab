@@ -1,13 +1,13 @@
 // Passive analysis only: never constructs a device engine or accesses a serial port.
-import {PROFILES} from './catalog.js?v=1.5.6';
-import {COMMON,hex,hexWord,xor,checkFrame,displayValue,signed,validateProfile} from './protocol.js?v=1.5.6';
-import {checkS21,checksumS21,S21_PROFILE,S21_COMMANDS,isCompatibleS21D4} from './s21.js?v=1.5.6';
-import {checkCN105,checksumCN105,inspectCN105} from './cn105.js?v=1.5.6';
-import {checkX50A,checksumX50A,inspectX50A} from './x50a.js?v=1.5.6';
-import {checkFujitsu,checksumFujitsu,inspectFujitsu,isFujitsuRequest,isFujitsuResponse} from './fujitsu.js?v=1.5.6';
-import {isTaiRequest} from './discovery.js?v=1.5.6';
-import {checkGree,inspectGree,isGreeRequest,isGreeResponse,validateGreeProfile} from './gree.js?v=1.5.6';
-import {checkMidea,inspectMidea,isMideaRequest,isMideaResponse,validateMideaProfile} from './midea.js?v=1.5.6';
+import {PROFILES} from './catalog.js?v=1.6.0';
+import {COMMON,hex,hexWord,xor,checkFrame,displayValue,signed,validateProfile} from './protocol.js?v=1.6.0';
+import {checkS21,checksumS21,S21_PROFILE,S21_COMMANDS,isCompatibleS21D4} from './s21.js?v=1.6.0';
+import {checkCN105,checksumCN105,inspectCN105} from './cn105.js?v=1.6.0';
+import {checkX50A,checksumX50A,inspectX50A} from './x50a.js?v=1.6.0';
+import {checkFujitsu,checksumFujitsu,inspectFujitsu,isFujitsuRequest,isFujitsuResponse} from './fujitsu.js?v=1.6.0';
+import {isTaiRequest} from './discovery.js?v=1.6.0';
+import {checkGree,inspectGree,isGreeRequest,isGreeResponse,validateGreeProfile} from './gree.js?v=1.6.0';
+import {checkMidea,inspectMidea,isMideaRequest,isMideaResponse,validateMideaProfile} from './midea.js?v=1.6.0';
 const names=new Map(PROFILES.map(p=>[p.saId,p.name]));
 const printable=bytes=>Array.from(bytes,b=>b>=32&&b<=126?String.fromCharCode(b):`\\x${b.toString(16).padStart(2,'0')}`).join('');
 const limits={bytes:65536,packets:2000,text:1000000};
